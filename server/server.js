@@ -177,6 +177,8 @@ const HTML_HEAD = {
 };
 const pages = new Map([['/', { buf: Buffer.from(index.html), type: '.html' }], ['/robots.txt', { buf: Buffer.from('User-agent: *\nDisallow: /\n'), type: '.md' }]]);
 for (const f of ['boot.js', 'main.js', 'studio.js', 'collab.js', 'lift.js', 'nav.js', 'people.js', 'moves.js', 'flow.js', 'title.js', 'workshop.js', 'merge.js', 'wh6-mcp.mjs', ...['audio', 'gates', 'core', 'looks', 'play', 'sdk', 'shapes', 'stage', 'vm'].map((n) => `play/${n}.js`)]) pages.set(`/${f}`, { buf: fs.readFileSync(path.join(ROOT, 'public', f)), type: '.js' });
+for (const d of ['smash', 'cinema']) for (const f of fs.readdirSync(path.join(ROOT, 'public', d))) if (f.endsWith('.js')) pages.set(`/${d}/${f}`, { buf: fs.readFileSync(path.join(ROOT, 'public', d, f)), type: '.js' }); // 只有开了拆楼、电影画面的世界才会下
+pages.set('/vendor/rapier.mjs', { file: path.join(ROOT, 'node_modules/@dimforge/rapier3d-simd-compat/dist/rapier.mjs'), type: '.js', old: 'public, max-age=86400' });
 for (const f of ['title.css', 'hud.css']) pages.set(`/${f}`, { buf: fs.readFileSync(path.join(ROOT, 'public', f)), type: '.css' });
 for (const f of fs.readdirSync(path.join(ROOT, 'public/title'))) if (/\.(webp|woff2)$/.test(f)) pages.set(`/title/${f}`, { file: path.join(ROOT, 'public/title', f), type: path.extname(f), old: 'public, max-age=604800' });
 // 玩法的线程和沙箱引擎。线程自己一条安全策略:就算脚本钻出沙箱,也连不上网

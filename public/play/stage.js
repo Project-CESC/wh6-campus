@@ -27,7 +27,7 @@ export function createStage({ scene, camera, renderer, me, nav, windTime, lights
   const hi = lights.hi;
 
   // ------------------------------------------------------------ 材质和形状
-  const mats = new Map(), texs = new Map();
+  const mats = new Map(), texs = new Map(), busy = new Set(); // busy:还在下的模型
   function texture(file, repeat) {
     const url = fileUrl(file); if (!url) return null;
     const key = `${url}|${repeat}`;
@@ -65,7 +65,7 @@ export function createStage({ scene, camera, renderer, me, nav, windTime, lights
     const shade = (m) => { m.castShadow = s.shadow !== false && !(num(s.opacity, 0, 1, 1) < 0.7); m.receiveShadow = true; return m; };
     if (s.kind === 'npc') { o.person = person(0, String(s.name || '').slice(0, 12), { ...s.look, scale: s.scale }); body.add(o.person.root); }
     else if (s.model) { // 上传的 .glb
-      const url = fileUrl(s.model); if (url) loadModel(url).then((g) => { if (o.gone) return; const c = g.clone(true); const k = Array.isArray(s.scale) ? s.scale : [s.scale ?? 1, s.scale ?? 1, s.scale ?? 1]; c.scale.set(num(k[0], 0.001, 500, 1), num(k[2], 0.001, 500, 1), num(k[1], 0.001, 500, 1)); c.traverse((m) => { if (m.isMesh) { shade(m); if (s.color || s.glow) { m.material = m.material.clone(); if (s.color) m.material.color.copy(color(s.color)); if (s.glow && m.material.emissive) { m.material.emissive.copy(color(s.color)); m.material.emissiveIntensity = s.glow; } } } }); body.add(c); lights.dirty(); }).catch(() => {});
+      const url = fileUrl(s.model); if (url) busy.add(o), loadModel(url).then((g) => { if (o.gone) return; const c = g.clone(true); const k = Array.isArray(s.scale) ? s.scale : [s.scale ?? 1, s.scale ?? 1, s.scale ?? 1]; c.scale.set(num(k[0], 0.001, 500, 1), num(k[2], 0.001, 500, 1), num(k[1], 0.001, 500, 1)); c.traverse((m) => { if (m.isMesh) { shade(m); if (s.color || s.glow) { m.material = m.material.clone(); if (s.color) m.material.color.copy(color(s.color)); if (s.glow && m.material.emissive) { m.material.emissive.copy(color(s.color)); m.material.emissiveIntensity = s.glow; } } } }); body.add(c); lights.dirty(); }).catch(() => {}).finally(() => busy.delete(o));
     } else if (s.item && templates.get(s.item)) { // 校园里现成的小件
       const k = Array.isArray(s.scale) ? s.scale : [s.scale ?? 1, s.scale ?? 1, s.scale ?? 1], n = new THREE.Group(); n.scale.set(num(k[0], 0.01, 100, 1), num(k[2], 0.01, 100, 1), num(k[1], 0.01, 100, 1));
       for (const p of templates.get(s.item)) { const m = shade(new THREE.Mesh(p.geometry, s.color ? tint(p.material, s.color) : p.material)); m.matrix.copy(p.matrix); m.matrixAutoUpdate = false; n.add(m); }
@@ -195,7 +195,7 @@ export function createStage({ scene, camera, renderer, me, nav, windTime, lights
   let shake = null, shot = null, fov = null;
   return {
     daylight(bg, env) { if (scene.background === day.bg) scene.background = bg; if (scene.environment === day.env) scene.environment = env; day.bg = bg; day.env = env; }, // 大天空图晚一步到
-    group, objects, put, drop, base, burst, looks, relook, merged, matchOf,
+    group, objects, busy, put, drop, base, burst, looks, relook, merged, matchOf,
     // 玩法每秒算 20 次,画面 60 帧:中间的补平
     pose(key, at, rot, now) { const o = objects.get(key); if (!o) return; const p = V(at); if (now || p.distanceToSquared(o.root.position) > 9) { o.root.position.copy(p); o.root.rotation.y = rot * RAD; o.to = null; } else o.to = { p, r: rot * RAD }; },
     gait(key, v) { const o = objects.get(key); if (o) o.v = v; },

@@ -338,6 +338,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyN') { if (here === 'main') openStudio(); else play.toggle(); return; }
   if (studio?.key(e)) return;
   if (e.code === 'KeyE' && !e.repeat && gates.use()) return;
+  if (smash?.key(e)) return;
   if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) jump(); }
   play.key(e, true);
   keys.add(e.code);
@@ -359,7 +360,7 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   document.activeElement?.blur();
   pressed.set(e.pointerId, [e.clientX, e.clientY, performance.now()]);
-  if (studio?.down(e)) { pressed.delete(e.pointerId); return; }
+  if (studio?.down(e) || (!studio?.active && smash?.down(e))) { pressed.delete(e.pointerId); return; }
   if (e.pointerType === 'touch' && e.clientX < innerWidth * 0.45 && moveId === null) {
     moveId = e.pointerId;
     origin = [e.clientX, e.clientY];
@@ -387,7 +388,7 @@ canvas.addEventListener('pointermove', (e) => {
 });
 addEventListener('mousemove', (e) => { if (document.pointerLockElement === canvas) look(e.movementX, e.movementY, 0.0022); });
 function release(e) {
-  if (studio?.up(e)) return;
+  if (studio?.up(e) || smash?.up(e)) return;
   const p = pressed.get(e.pointerId);
   pressed.delete(e.pointerId);
   if (p && e.type === 'pointerup' && performance.now() - p[2] < 600 && Math.hypot(e.clientX - p[0], e.clientY - p[1]) < 7) { if (studio?.active) studio.tap(e.clientX, e.clientY); else if (joined) { const locked = document.pointerLockElement === canvas; play.click(locked ? innerWidth / 2 : e.clientX, locked ? innerHeight / 2 : e.clientY); } }
@@ -493,7 +494,7 @@ function connect() {
         }
         return;
       }
-      const m = JSON.parse(e.data);
+      const m = JSON.parse(e.data); if (smash?.message(m)) return;
       if (m.t === 'welcome') {
         inside = true;
         lastSent = '';
@@ -603,7 +604,8 @@ function frame(time) {
   gates.frame(dt);
   play.frame(dt);
   const fov = play.stage.fov ?? (camera.aspect < 1 ? 82 : 68); if (Math.abs(fov - camera.fov) > 0.05) { camera.fov += (fov - camera.fov) * Math.min(1, dt * 8); camera.updateProjectionMatrix(); }
-  renderer.render(scene, camera);
+  smash?.frame(dt);
+  if (cinema) cinema.render(dt); else renderer.render(scene, camera);
 
   frames++;
   fpsAcc += dt;
@@ -660,7 +662,7 @@ async function goWorld(id, { at, title } = {}) {
     const data = await json(`/api/worlds/${encodeURIComponent(id)}/play`); // 先拿到再走,拿不到就留在原地
     if (here === 'main' && id !== 'main') back = [me.x, me.y, me.yaw];
     const to = at || (id === 'main' ? back : null); studio?.active && studio.toggle();
-    await play.leave();
+    look2({}); await play.leave();
     here = id;
     if (to) { [me.x, me.y] = to; if (to[2] !== undefined) me.yaw = to[2]; me.z = nav.ground(me.x, me.y); me.h = me.z; me.air = 0; me.vz = 0; me.slide = null; }
     const settled = new Promise((r) => { arrive = r; setTimeout(r, ws?.readyState === 1 ? 4000 : 0); }); wsSend({ t: 'go', world: id, x: +me.x.toFixed(2), y: +me.y.toFixed(2) }); await settled; arrive = null;
@@ -681,7 +683,7 @@ export async function enter({ account: who, world: id = 'main', at, preview: pid
   if (at) { [me.x, me.y] = at; }
   me.h = me.z = nav.ground(me.x, me.y);
   play ||= createPlay({ scene, camera, renderer, canvas, me, nav, windTime, lights, materials, elements, templates, world, api, account, say, others, wsSend, loadModel: loadPart,
-    loadTexture: (u) => new THREE.TextureLoader().load(u, () => lights.dirty()), places: world.places.map(([name, x, y, yaw]) => ({ name, x, y, yaw })), button: $('#btnPlay'), myId: () => myId, wear, onGates: (l) => gates?.set(l) });
+    loadTexture: (u) => new THREE.TextureLoader().load(u, () => lights.dirty()), places: world.places.map(([name, x, y, yaw]) => ({ name, x, y, yaw })), button: $('#btnPlay'), myId: () => myId, wear, onLook: (l) => look2(l), onGates: (l) => gates?.set(l) });
   gates ||= createGates({ stage: play.stage, nav, me, play, account, button: $('#gate'), go: (g) => goWorld(`e:${g.key}`, { title: g.name }), say });
   if (account.role === 'owner') ownerTools();
   tell(0.97, '找位置站好');
@@ -691,14 +693,25 @@ export async function enter({ account: who, world: id = 'main', at, preview: pid
   me.av = avatar(myId, account.name);
   me.av.tag.visible = false;
   await play.open(here, first); gates.set(first.gates || []); mood(first);
-  play.online();
+  play.online(); smash?.online();
   for (const q of ['#info', '#tools']) $(q).hidden = false;
   document.activeElement?.blur();
   const desk = () => { studio = createStudio({ renderer, scene, camera, me, say, api, account, templates, preview, banner: $('#banner'), button: $('#btnStudio') }); if (hello) studio.message(hello); };
   if (flow) flow.shape.then(desk); else desk(); // 改场景要照着完整的形状来,所以等形状都到齐
   if (hello) merge?.message(hello);
   renderer.setAnimationLoop(frame);
-  window.__campus = { me, renderer, scene, get studio() { return studio; }, get flow() { return flow; }, nav, play, gates, merge, goWorld, get here() { return here; } };
+  window.__campus = { me, renderer, scene, get studio() { return studio; }, get flow() { return flow; }, nav, play, gates, merge, goWorld, get smash() { return smash; }, get cinema() { return cinema; }, get here() { return here; } };
+}
+// 世界的 look 里写了 smash(能拆楼)、cinema(电影画面)才加载的两样大东西
+let smash = null, cinema = null, wanted = '';
+async function look2(l) {
+  const key = `${here}|${!!l.smash}|${!!l.cinema}`; if (!l.smash) { smash?.close(); smash = null; } if (!l.cinema) { cinema?.close(); cinema = null; } wanted = key; if (!l.smash && !l.cinema) return;
+  try {
+    if (flow) await flow.shape; for (let i = 0; i < 400 && play.stage.busy.size; i++) await new Promise((r) => setTimeout(r, 50)); // 形状都到齐了才好动
+    const stale = () => wanted !== key;
+    if (l.cinema && !cinema) { const { createCinema } = await import('/cinema/cinema.js'); if (stale()) return; const c = await createCinema({ renderer, scene, camera, lights, world, me, hi, windTime, materials, look: () => play.stage.merged() }); if (stale() || cinema) return c.close(); cinema = c; }
+    if (l.smash && !smash) { say('正在给你递大锤……'); const { createSmash } = await import('/smash/smash.js'); if (stale()) return; const s = await createSmash({ scene, camera, renderer, me, nav, lights, world, wsSend, room: here, touch, say, onChange: (...a) => cinema?.changed(...a) }); if (stale() || smash) return s.close(); smash = s; cinema?.adopt(s); say(touch ? '锤子到手。按住“砸”试试' : '锤子到手。点一下画面,左键开砸'); }
+  } catch (e) { console.error(e); say(`没加载起来:${e.message}`); }
 }
 // 玩法给自己戴的东西,挂在自己的小人身上(第三人称才看得见)
 let worn = null;

@@ -162,7 +162,7 @@ export function createNav(world) {
   }
   // 二层露台和楼梯(world.upper,z = a*x+b*y+c):给了当前高度 h 时,取高不过 h+STEP_UP 的最高一层
   function surface(x, y, h) {
-    let s = base(x, y); const own = grids.size > 0 && covered(x, y); if (own) s = { ...s, walk: 1 };
+    let s = base(x, y); const own = grids.size > 0 && covered(x, y); if (own) { s = { ...s, walk: 1 }; for (const g of grids.values()) { const f = g.floor?.(x, y); if (f !== null && f !== undefined && f < s.z - 0.04) s.z = f; } } // 地上砸出来的坑
     if (h === undefined) { const z = own ? deck(x, y, s.z + 0.6) : null; return z !== null && z > s.z ? { z, walk: 1, drop: true } : s; }
     let best = s; const floor = own ? deck(x, y, h + STEP_UP) : null;
     if (own) best = floor !== null && floor > s.z ? { z: floor, walk: 1, drop: true } : { ...s, drop: true };

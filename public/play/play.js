@@ -125,13 +125,14 @@ export function createPlay(ctx) {
     info = data; const keep = new Map(layers.map((l) => [l.key, l])), was = new Set(mods.filter((m) => m.on).map((m) => `${m.layer.key}/${m.name}`)), fresh = !keep.size;
     const next = data.layers.map((l) => { const o = keep.get(l.key); return o && o.stamp === l.stamp ? o : l; });
     if (spotOn) next.push(spotOn);
+    if (layers.some((l) => !next.includes(l)) || next.some((l) => !l.keys)) ctx.onLook?.({}); // 场景要换,先把砸坏的复原
     for (const l of [...layers]) if (!next.includes(l)) lift(l);
     mods.splice(0, mods.length, ...mods.filter((m) => next.includes(m.layer)));
     layers.splice(0, layers.length);
     for (const l of next) { layers.push(l); if (!l.keys) { lay(l); adopt(l); } }
     stage.relook(); panel();
     for (const m of mods) if (!m.on && (was.has(`${m.layer.key}/${m.name}`) || ((m.auto || data.gate) && !m.layer.gate && (fresh || !keep.has(m.layer.key))))) start(m);
-    return data;
+    ctx.onLook?.(stage.merged()); return data;
   }
 
   // ------------------------------------------------------------ 面板:这个世界里有什么玩法、出了什么错
