@@ -1,0 +1,9 @@
+[Unit]
+Description=每天凌晨备份六中校园的数据
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target

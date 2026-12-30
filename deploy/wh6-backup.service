@@ -1,0 +1,7 @@
+[Unit]
+Description=备份六中校园的数据
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/wh6 backup
+Nice=15

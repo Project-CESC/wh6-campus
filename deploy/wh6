@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# 六中共建网站的管理命令。在服务器上运行:sudo wh6 <命令>
+set -euo pipefail
+export LC_ALL=C.UTF-8
+APP=/opt/wh6; VAR=/var/lib/wh6; BK=/var/backups/wh6; ENVF=/etc/wh6.env; NODE=$APP/node/bin/node
+[ "$(id -u)" = 0 ] || { echo "要用 root:sudo wh6 $*"; exit 1; }
+admin() { (cd $APP/current && runuser -u wh6 -- env DATA_DIR=$VAR/data $NODE server/admin.js "$@"); }
+setenv() {
+  local v
+  v="$(printf '%s' "$2" | tr -d '\n"\\$`')"
+  { grep -v "^$1=" $ENVF || true; printf '%s="%s"\n' "$1" "$v"; } > $ENVF.new
+  chmod 640 $ENVF.new
+  mv $ENVF.new $ENVF
+}
+healthy() { curl -fsS --noproxy 127.0.0.1 -m 5 http://127.0.0.1:8016/healthz; }
+point() { ln -sfn "$1" $APP/current.new; mv -T $APP/current.new $APP/current; }
+list_backups() { ls -1 $BK 2>/dev/null | grep -E '^20[0-9-]+_[0-9]{6}$' | sort || true; }
+backup() {
+  install -d -m 700 $BK
+  local now last
+  now="$(date +%Y-%m-%d_%H%M%S)"
+  last="$(list_backups | tail -1)"
+  # 没变的文件用硬链接,30 份备份也占不了多少地方
+  rsync -a --delete --exclude=/tmp --exclude=/cache --exclude=/blobs ${last:+--link-dest="$BK/$last"} $VAR/data/ $BK/making/ || [ $? = 24 ]
+  # 同学传的文件(blobs)按内容起名、从不改写,备份直接链接到同一份,不多占一倍地方
+  if [ -d "$VAR/data/blobs" ]; then rsync -a --delete --link-dest="$VAR/data/blobs" "$VAR/data/blobs/" "$BK/making/blobs/" || [ $? = 24 ]; fi
+  mv $BK/making "$BK/$now"
+  cp $ENVF "$BK/$now/wh6.env"
+  list_backups | head -n -30 | while read -r d; do rm -rf -- "/var/backups/wh6/${d:?}"; done
+  # 硬盘剩不到 6 GB 时,从最旧的开始少留几份,至少留 7 份
+  while [ "$(df -Pm $BK | awk 'NR==2{print $4}')" -lt "${WH6_KEEP_FREE_MB:-6000}" ] && [ "$(list_backups | wc -l)" -gt 7 ]; do d="$(list_backups | head -1)"; rm -rf -- "/var/backups/wh6/${d:?}"; done
+  echo "$BK/$now"
+}
+# 每个程序版本配着自己那套场景文件(硬链接,没变的不占地方),退回程序时场景一起退
+keep_scene() { local to="$VAR/scenes/${1:?}"; if [ -d "$to" ]; then rm -rf -- "/var/lib/wh6/scenes/${1:?}"; fi; mkdir -p "$to"; cp -al "$VAR/assets" "$to/assets"; cp -al "$VAR/source" "$to/source"; }
+use_scene() { local from="$VAR/scenes/${1:?}" d; [ -d "$from/assets" ] || return 0; for d in assets source; do rm -rf -- "/var/lib/wh6/$d.new"; cp -al "$from/$d" "$VAR/$d.new"; mv -T "$VAR/$d" "$VAR/$d.gone"; mv -T "$VAR/$d.new" "$VAR/$d"; rm -rf -- "/var/lib/wh6/$d.gone"; done; }
+case "${1:-help}" in
+  status)
+    systemctl --no-pager --lines=0 status wh6 caddy || true
+    healthy || echo "网站没有回应"
+    echo; df -h $VAR | tail -1; free -h | head -2; du -sh $VAR/data $BK 2>/dev/null || true ;;
+  logs) journalctl -u wh6 -n "${2:-80}" --no-pager ;;
+  wait) for _ in $(seq 40); do if healthy >/dev/null 2>&1; then exit 0; fi; sleep 0.5; done; exit 1 ;;
+  restart) systemctl restart wh6; "$0" wait || { echo "没起来,看看:sudo wh6 logs"; exit 1; }; echo "重启好了" ;;
+  owner-code) admin owner-code ;;
+  list) admin list ;;
+  domain)
+    D="${2:-}"
+    [[ "$D" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]] || { echo "用法:sudo wh6 domain school.example.cn"; exit 1; }
+    echo "对外开放之前确认:$D 的解析已经指到这台服务器;如果这是内地的服务器,ICP 备案也已经通过(香港和境外的不用)。"
+    read -r -p "都好了就输入 yes:" ok
+    [ "$ok" = yes ] || { echo "没动。"; exit 1; }
+    if [ -f /etc/caddy/Caddyfile ]; then cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.$(date +%s).bak"; fi
+    printf '# 由 wh6 生成\n%s {\n\trequest_body {\n\t\tmax_size 45MB\n\t}\n\theader Strict-Transport-Security max-age=15552000\n\treverse_proxy 127.0.0.1:8016\n}\n' "$D" > /etc/caddy/Caddyfile
+    caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || { echo "Caddy 配置没通过检查"; exit 1; }
+    setenv SITE_ORIGIN "https://$D"
+    systemctl enable caddy >/dev/null 2>&1 || true
+    systemctl restart caddy; systemctl restart wh6; "$0" wait
+    echo "开放了:https://$D/ (证书自动申请,第一次等一分钟)。打不开就看 journalctl -u caddy -n 50" ;;
+  icp) setenv ICP "${2:?把备案号写在后面}"; "$0" restart ;;
+  police) setenv POLICE "${2:?把公安备案号写在后面}"; "$0" restart ;;
+  title) setenv SITE_TITLE "${2:?把网站名字写在后面}"; "$0" restart ;;
+  close) systemctl stop caddy; systemctl disable caddy >/dev/null 2>&1 || true; echo "公网入口关了,数据没动。重新开放:sudo systemctl enable --now caddy" ;;
+  backup) backup ;;
+  backups) list_backups ;;
+  pack) d="$(backup)"; f="/root/wh6-backup-$(date +%Y%m%d).tar.gz"; tar -czf "$f" -C "$d" .; chmod 600 "$f"; echo "$f" ;;
+  restore)
+    S="$BK/$(basename "${2:?用法:sudo wh6 restore 日期,日期用 sudo wh6 backups 查}")"
+    [ -f "$S/users.json" ] || { echo "没有这份备份"; exit 1; }
+    echo "先把现在的存一份:$(backup)"
+    systemctl stop wh6
+    rsync -a --delete --exclude=/tmp --exclude=/cache --exclude=/wh6.env "$S/" $VAR/data/
+    systemctl start wh6; "$0" wait; echo "恢复到 $(basename "$S") 了" ;;
+  keep-scene) keep_scene "${2:?}" ;;
+  use-scene) use_scene "${2:?}" ;;
+  playtest) case "${2:-}" in on|off) setenv PLAYTEST "$2"; "$0" restart ;; *) echo "用法:sudo wh6 playtest on 或 off"; exit 1 ;; esac ;;
+  visitors) case "${2:-}" in on|off) setenv VISITORS "$2"; "$0" restart; [ "$2" = on ] && echo "现在没有码也能进主世界逛" || echo "现在什么都要邀请码" ;; *) echo "用法:sudo wh6 visitors on 或 off"; exit 1 ;; esac ;;
+  flow) case "${2:-}" in on|off) setenv FLOW "$2"; "$0" restart ;; *) echo "用法:sudo wh6 flow on 或 off"; exit 1 ;; esac ;;
+  rollback)
+    cur="$(basename "$(readlink -f $APP/current)")"
+    P="$(ls -1 $APP/releases | grep -E '^[0-9]{8}-[0-9]{6}$' | sort | awk -v c="$cur" '$0 < c' | tail -1)"
+    [ -n "$P" ] || { echo "没有更早的版本"; exit 1; }
+    keep_scene "$cur"; use_scene "$P"
+    point "$APP/releases/$P"; systemctl restart wh6
+    if "$0" wait; then echo "换回 $P"; else point "$APP/releases/$cur"; use_scene "$cur"; systemctl restart wh6; echo "$P 起不来,还用现在这版"; exit 1; fi ;;
+  import-notes)
+    [ -f "${2:-}/records.json" ] || { echo "用法:sudo wh6 import-notes 目录(里面有 records.json 和 img)"; exit 1; }
+    T="$(mktemp -d)"; cp -r "$2/." "$T/"; chown -R wh6 "$T"
+    systemctl stop wh6; admin import-notes "$T" || true; systemctl start wh6; "$0" wait ;;
+  export-scripts)
+    O="$(mktemp -d)"; chown wh6 "$O"; admin export-scripts "$O"
+    F="/root/wh6-scripts-$(date +%Y%m%d).tar.gz"; tar -czf "$F" -C "$O" .; echo "$F" ;;
+  *) cat <<'H'
+sudo wh6 status            看看是不是正常
+sudo wh6 logs              最近的日志
+sudo wh6 restart           重启网站
+sudo wh6 owner-code        站长码丢了,重发一个
+sudo wh6 list              列出成员
+sudo wh6 domain 域名       对外开放,自动配 HTTPS(内地服务器要先备案)
+sudo wh6 icp "备案号"      把 ICP 备案号放到网页底部
+sudo wh6 police "备案号"   把公安备案号放到网页底部
+sudo wh6 title "名字"      改网站名字(要和备案时填的一致)
+sudo wh6 visitors off      不让没有码的人进来逛(on 是放开,默认放开)
+sudo wh6 flow off          不分批下载,退回一次下完整个校园(默认分批)
+sudo wh6 playtest off      不让服务器试跑别人写的玩法(默认开,在锁住的沙箱里跑)
+sudo wh6 close             马上关掉公网入口
+sudo wh6 backup            现在备份一份(每天凌晨 4 点也会自动备)
+sudo wh6 backups           有哪些备份
+sudo wh6 restore 日期      恢复到某一份
+sudo wh6 pack              打一个包,好下载到自己电脑
+sudo wh6 rollback          网站程序换回上一版
+sudo wh6 import-notes 目录 把原来电脑上的 notes 搬进来
+sudo wh6 export-scripts    取出收下的建模脚本
+H
+    ;;
+esac

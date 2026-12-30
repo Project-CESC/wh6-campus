@@ -1,0 +1,12 @@
+node_modules/
+local-test/
+data/
+# 校园模型在单独的私有仓库,别提交到这里
+/campus/
+/source/
+# 密钥、码、备份
+.env
+*.pem
+*.key
+.invite
+*.log

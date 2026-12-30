@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#3a1a3e">
+<title>{{TITLE}}</title>
+<link rel="stylesheet" href="/title.css">
+<link rel="stylesheet" href="/hud.css">
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/jsm/"}}</script>
+<link rel="modulepreload" href="/title.js">
+<link rel="modulepreload" href="/workshop.js">
+</head>
+<body data-title="{{TITLE}}">
+<template id="beian"><!--BEIAN--></template>
+<div id="hud">
+<div id="info" class="hud" hidden></div>
+<div id="where" class="hud" hidden></div>
+<div id="tools" class="hud" hidden>
+  <select id="places"><option value="">去哪儿</option></select>
+  <button id="btnMerge" hidden>合并</button>
+  <button id="btnPlay">玩法</button>
+  <button id="btnStudio">批注/改</button>
+  <button id="btnView">视角</button>
+  <button id="btnChat">聊天</button>
+  <button id="btnQ">画质</button>
+  <button id="btnHome">菜单</button>
+</div>
+<div id="banner" class="hud" hidden></div>
+<button id="gate" class="hud" type="button" hidden></button>
+<div id="log" class="hud"></div>
+<form id="chat" class="hud"><input maxlength="80" placeholder="说点什么,回车发送" autocomplete="off"></form>
+<div id="stick"><b></b></div>
+</div>
+<aside id="studio" hidden></aside>
+<div id="zoom" hidden><img alt="大图"></div>
+<div id="veil" hidden></div>
+<noscript>要打开 JavaScript 才能进校园。</noscript>
+<script type="module" src="/boot.js"></script>
+</body>
+</html>
