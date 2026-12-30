@@ -298,7 +298,7 @@ export function openWorlds({ dataDir, log, emit, work, check, cover, part = () =
         const { ok: _, miss, ...info } = await work('sculpt', { file, pal: await models.palette(), ops: all, files: Object.fromEntries(Object.entries(uses).map(([k, f]) => [k, path.join(blobs, f)])), at, tmp: `${t}.glb`, part: { id: pid, box: P, free: true }, hi: `${t}.hi`, lo: `${t}.lo`, nav: `${t}.nav`, orig });
         pay(user, info.sizeHi + info.sizeLo); const r = store(Buffer.from(text), 'json'), done = settle(user, w, pid, t, info, { note: note || `改了 ${p?.name || title || pid} 的建模`, fix, title, more: { recipe: r.sha, edits: all.length, uses: [...Object.values(uses), ...(line.base.sha ? [`${line.base.sha}.glb`] : [])] } });
         const lost = miss.filter((k) => ok.some((o) => o.k === k)).map((k) => { const o = ok.find((x) => x.k === k); return `第 ${Number(k.split('.')[1]) + 1} 条 ${o.op}: 什么都没碰到,范围或名字可能不对`; });
-        return { ...done, part: pid, batch: ok.length ? tag : undefined, applied: ok.length, ...(gone && { dropped: gone }), ...(sync && { synced: took }), total: all.length, tris: info.tris, box: info.box, warnings: [...odd, ...lost, ...info.notes.filter((x) => !/^高度从/.test(x))].slice(0, 30) };
+        return { ...done, part: pid, batch: ok.length ? tag : undefined, applied: ok.length, ...(odd.length && { failed: odd.length }), ...(gone && { dropped: gone }), ...(sync && { synced: took }), total: all.length, tris: info.tris, box: info.box, warnings: [...odd, ...lost, ...info.notes.filter((x) => !/^高度从/.test(x))].slice(0, 30) };
       } finally { busy.delete(lock); for (const x of ['.glb', '.hi', '.lo', '.nav']) fs.rmSync(t + x, { force: true }); }
     },
     // 看由哪些小块组成;换成能下载的 .glb

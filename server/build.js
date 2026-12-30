@@ -45,6 +45,7 @@ export function vetOps(raw, tag) {
       if (k === 'op' || v === undefined || v === null) continue; if (!Object.hasOwn(rule, k)) { odd.push(`${at} ${o.op}: 没有 ${k} 这个字段,有:${Object.keys(rule).join('、')}`); continue; }
       const x = rule[k](v); if (x === undefined) { odd.push(`${at} ${o.op}: ${k} 的值用不了`); if (['box', 'name', 'material', 'at', 'size', 'rot', 'points', 'faces', 'array'].includes(k)) bad = true; } else out[k] = x; // 位置、范围写错了还照做,多半会动错地方
     }
+    if (out.at === undefined && Array.isArray(out.points)) out.at = [0, 0, 0]; // 点已经是地图坐标了,不用再说摆哪
     const miss = need.filter((k) => out[k] === undefined); if (miss.length) { odd.push(`${at} ${o.op}: 缺 ${miss.join('、')}`); return; } if (bad) return;
     if (['remove', 'move', 'copy', 'paint'].includes(o.op) && !out.name && !out.box && !(o.op === 'paint' ? out.was : out.material)) { odd.push(`${at} ${o.op}: 说清楚动哪些,给 box、name 或 material(paint 用 was)。要全部拆掉用 clear`); return; }
     if (o.op === 'cut' && !out.box && !(out.at && out.size)) { odd.push(`${at} cut: 给 box,或者 at 加 size`); return; }

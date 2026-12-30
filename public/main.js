@@ -320,7 +320,7 @@ function addWind(m) {
   };
 }
 
-const avatar = (id, name) => { const a = person(id, name); scene.add(a.root); return a; };
+const avatar = (id, name) => { const a = person(id, name); a.root.userData.person = true; scene.add(a.root); return a; };
 
 // ---------------------------------------------------------------- 移动与碰撞(平面坐标 x,y: y 向校内)
 const me = { x: 0, y: 8.5, yaw: 0, pitch: 0.06, speed: 0, third: false, av: null };
@@ -709,7 +709,7 @@ async function look2(l) {
   try {
     if (flow) await flow.shape; for (let i = 0; i < 400 && play.stage.busy.size; i++) await new Promise((r) => setTimeout(r, 50)); // 形状都到齐了才好动
     const stale = () => wanted !== key;
-    if (l.cinema && !cinema) { const { createCinema } = await import('/cinema/cinema.js'); if (stale()) return; const c = await createCinema({ renderer, scene, camera, lights, world, me, hi, windTime, materials, look: () => play.stage.merged() }); if (stale() || cinema) return c.close(); cinema = c; }
+    if (l.cinema && !cinema) { const { createCinema } = await import('/cinema/cinema.js'); if (stale()) return; const c = await createCinema({ renderer, scene, camera, lights, world, me, hi, windTime, materials, look: () => play.stage.merged() }); if (stale() || cinema) return c.close(); cinema = c; const g = renderer.getContext(), e = g.getExtension('WEBGL_debug_renderer_info'), n = e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : ''; if (/Intel|UHD|Iris|Radeon\(TM\) Graphics/i.test(n) && !/Arc/i.test(n)) say('现在用的是集成显卡,这个世界会卡。有独显的话:Windows 设置→系统→屏幕→显示卡,把浏览器设成“高性能”再重开'); }
     if (l.smash && !smash) { say('正在给你递大锤……'); const { createSmash } = await import('/smash/smash.js'); if (stale()) return; const s = await createSmash({ scene, camera, renderer, me, nav, lights, world, wsSend, room: here, touch, say, onChange: (...a) => cinema?.changed(...a) }); if (stale() || smash) return s.close(); smash = s; cinema?.adopt(s); say(touch ? '锤子到手。按住“砸”试试' : '锤子到手。点一下画面,左键开砸'); }
   } catch (e) { console.error(e); say(`没加载起来:${e.message}`); }
 }

@@ -76,6 +76,8 @@
 - `fog: {"color","near","far"}` 雾最能出气氛;`ambient` 环境光;`exposure` 曝光
 - `weather.kind`:`rain` `snow` `petals` `leaves` `fireflies` `ash` `bubbles` `confetti`,加 `amount` `color` `size`
 - `grade`:`saturate` `contrast` `brightness` `hue`(度)`sepia` `gray` `blur`
+- `cinema: true` 电影画面:现算的天光和反弹、光柱、积水倒影、自动曝光,配低角度的 `sun` 最好看,要独显
+- `smash: true` 发大锤,什么都能砸:墙和地板砸穿,栏杆砸弯,玻璃整扇碎,同一片柱子断几根楼就塌。只砸在自己屏幕和同场的人屏幕上,模型不变,按 R 复原。想让人进楼里砸,先用 `building_edit` 铺楼板、做教室
 - `lamps: true/false` 路灯;`wind` 树晃得多厉害
 
 贴图和模型:`file_put` 存到 `files/`。图最长边会缩到 2048,模型最多 20 万面、15 MB,单位米、底面放在原点。你自己画的图、自己写脚本生成的模型都行。文件大就用命令行传:
