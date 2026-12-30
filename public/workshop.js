@@ -1,6 +1,18 @@
 // 创作工坊:开世界、公开、交审,和“怎么把 AI 接进来”。菜单和场景里的面板共用。
+// 给 AI 的话:它自己知道自己的配置写在哪,不用人去分软件、改格式
+export const SETUP = (u, c) => `请帮我把一个 MCP 服务器装到你自己(你正在运行的这个软件)的配置里:
+
+- 名字:wh6
+- 类型:远程 HTTP(Streamable HTTP)
+- 网址:${u}
+- 请求头:Authorization: Bearer ${c}
+
+装成对我所有项目都生效的(用户级)。改配置前先看原来的内容,只加 wh6 这一项,别的不要动。上面的码等于我的钥匙,只写进这台电脑的配置里,不要提交到代码仓库,也不要发到别处。
+如果你只支持本地命令、不支持网址:下载 ${u.replace(/\/mcp$/, '')}/wh6-mcp.mjs 存到我的用户文件夹,用 node 运行它,参数是上面的网址,环境变量 WH6_CODE 填上面的码(不带 Bearer)。
+装好后告诉我改了哪个文件、要不要重开。能用了就调用 wh6 的 guide 确认连上。`;
 const CLIENTS = [
-  ['claude', 'Claude Code', '在电脑的终端里运行一次。之后打开 Claude Code,输入 /mcp 能看到 wh6。', (u, c) => `claude mcp add --transport http --scope user --header "Authorization: Bearer ${c}" wh6 ${u}`],
+  ['send', '直接发给 AI', '把这段整个复制,发给你电脑上的 AI(Claude Code、Codex、Cursor、Gemini 都行),它会自己装好。网页聊天版的 AI 改不了你电脑上的配置,用不了这个。', SETUP],
+  ['claude', 'Claude Code', '想自己装就在电脑的终端里运行一次。之后打开 Claude Code,输入 /mcp 能看到 wh6。', (u, c) => `claude mcp add --transport http --scope user wh6 ${u} --header "Authorization: Bearer ${c}"`], // --header 要放最后,不然会把名字和网址也吞进去
   ['anti', 'Antigravity(Gemini)', '打开设置里的 MCP Servers,点 Copy Config File Path 找到 mcp_config.json,把 wh6 这一项并进去,保存后刷新。', (u, c) => JSON.stringify({ mcpServers: { wh6: { serverUrl: u, headers: { Authorization: `Bearer ${c}` } } } }, null, 2)],
   ['codex', 'Codex', '写进用户文件夹下的 .codex/config.toml,重开 Codex。', (u, c) => `[mcp_servers.wh6]\nurl = "${u}"\nhttp_headers = { Authorization = "Bearer ${c}" }`],
   ['cursor', 'Cursor', '写进用户文件夹下的 .cursor/mcp.json,在设置的 MCP 里打开开关。', (u, c) => JSON.stringify({ mcpServers: { wh6: { url: u, headers: { Authorization: `Bearer ${c}` } } } }, null, 2)],
@@ -44,12 +56,12 @@ export function createWorkshop({ get, post, origin = location.origin }) {
       el('div', { class: 'row' }, code ? el('pre', { textContent: code }) : el('span', { textContent: agent ? '已经发过一个' : '还没有码' }),
         act(agent ? '换一个新码' : '给 AI 发个码', async () => { code = (await post('/api/my/agent', {})).code; }, code ? '' : 'hot'), agent && act('停用', async () => { await post('/api/my/agent', { off: true }); code = null; })),
       code && el('p', { textContent: '只显示这一次。它等于你的一把钥匙,别发到群里。' }),
-      el('h3', { textContent: '填进你用的软件' }),
+      el('h3', { textContent: '装到你的 AI 上' }),
       el('div', { class: 'tabs' }, CLIENTS.map(([id, t]) => el('button', { class: `chip ${id === client ? 'on' : ''}`, type: 'button', textContent: t, onclick: () => { client = id; refresh(); } }))),
       el('p', { textContent: how }), client === 'bridge' && el('p', {}, el('a', { href: '/wh6-mcp.mjs', download: 'wh6-mcp.mjs', textContent: '下载接线员 wh6-mcp.mjs', style: 'color:inherit' })),
       el('pre', { textContent: text }), el('div', { class: 'row' }, cp, !code && el('span', { textContent: '先发个码,这里会自动填上。', style: 'width:auto' })),
       local && el('p', { textContent: '现在这个网址只有这台电脑连得上,AI 也得在这台电脑上。', style: 'margin-top:12px' }),
-      el('h3', { textContent: '然后把这段发给它', style: 'margin-top:18px' }), el('pre', { textContent: ASK }), el('div', { class: 'row' }, cp2));
+      el('h3', { textContent: '装好以后,把这段发给它', style: 'margin-top:18px' }), el('pre', { textContent: ASK }), el('div', { class: 'row' }, cp2));
     return [mine, ai];
   };
 }
