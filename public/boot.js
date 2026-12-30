@@ -32,6 +32,7 @@ createTitle({ base: '/title/', name: document.body.dataset.title, beian: documen
   resume: async () => { if (code) return null; try { return account = (await call('/api/me')).me; } catch (e) { const old = localStorage.getItem('code'); if (e.status === 401 && old) { try { return await login(old); } catch { localStorage.removeItem('code'); } } return null; } },
   name: { get: myName, set: (n) => { try { localStorage.setItem('name', n); } catch {} } }, // 没有码的人自己起的名字,只存在这个浏览器里
   setShow: async (name) => { const { me } = await call('/api/my/show', { name }); if (account) Object.assign(account, me); return me; },
+  join: async (name) => { account = (await call('/api/join', { name })).me; return account; }, // 站长开着“全部放行”时,起个名字就是成员
   login, logout: async () => { account = null; await call('/api/logout', {}); }, stats: () => call('/api/stats'),
   worlds: async () => { const { gates, worlds } = await call('/api/worlds'), inMain = new Set(gates.map((g) => g.world)); return [...gates.map((g) => ({ ...g, about: `${g.about || '主世界里的玩法'}${g.mode === 'here' ? '(也可以在主世界的入口原地玩)' : ''}`, gate: true })), ...worlds.filter((w) => !inMain.has(w.id) || w.mine)]; },
   workshop: createWorkshop({ get: call, post: call }),

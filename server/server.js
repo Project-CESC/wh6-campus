@@ -49,7 +49,7 @@ const records = openRecords({ dataDir: DATA, log, emit });
 const models = openModels({ dataDir: DATA, cacheDir: CACHE, source: SOURCE, log, emit, saveImage: (u, v) => records.saveImage(u, v) });
 fs.mkdirSync(path.join(DATA, 'blobs'), { recursive: true });
 const lab = openLab({ cacheDir: CACHE, blobs: path.join(DATA, 'blobs') });
-const worlds = openWorlds({ dataDir: DATA, log, emit, work, check: lab.check, part: (id) => models.base.parts.find((p) => p.id === id),
+const worlds = openWorlds({ dataDir: DATA, log, emit, work, check: lab.check, models, part: (id) => models.base.parts.find((p) => p.id === id),
   cover: (w) => lab.cover({ ...w, layers: worlds.play({ id: w.by, role: 'editor' }, w.id).layers.map((l) => l.doc) }),
   edits: () => records.live().map((r) => ({ id: r.id, name: r.author, object: r.targets?.[0]?.object || r.item, part: r.targets?.[0]?.part, at: (r.targets?.[0]?.center || r.pivot || [1e9, 1e9]).slice(0, 2) })) });
 
@@ -88,19 +88,19 @@ function guestOf(req) {
 // 每个码的写入次数;AI 的更紧
 const quota = new Map();
 setInterval(() => { const day = Date.now() - 864e5; for (const [k, q] of quota) if (q.day < day) quota.delete(k); }, 36e5).unref();
-function spend(user, cost = 1, kind = '') { // kind 'eye' 是照相和试跑,费 CPU,单独算
-  const key = `${user.id}${user.agent ? '-ai' : ''}${kind}`, now = Date.now(), [perMin, perDay] = kind ? [12, 1200] : user.agent ? [40, 3000] : [180, 20000];
+function spend(user, cost = 1, kind = '') { // kind 'eye' 是照相和试跑,'dig' 是看楼和改楼,都费 CPU,单独算
+  const key = `${user.id}${user.agent ? '-ai' : ''}${kind}`, now = Date.now(), [perMin, perDay] = kind === 'dig' ? [Number(env.DIG_PER_MIN || 30), 2000] : kind ? [Number(env.EYE_PER_MIN || 12), 1200] : user.agent ? [40, 3000] : [180, 20000];
   const q = quota.get(key) || { min: now, day: now, m: 0, d: 0 };
   if (now - q.min > 60e3) { q.min = now; q.m = 0; }
   if (now - q.day > 864e5) { q.day = now; q.d = 0; }
   q.m += cost; q.d += cost;
   quota.set(key, q);
-  if (q.m > perMin || q.d > perDay) throw new Oops(429, user.agent ? kind ? `看图和试跑每分钟最多 ${perMin} 次、每天 ${perDay} 次,等一会儿` : `太快了:AI 每分钟最多写 ${perMin} 次、每天 ${perDay} 次` : '太快了,歇一会儿');
+  if (q.m > perMin || q.d > perDay) throw new Oops(429, user.agent ? kind ? `${kind === 'dig' ? '看楼和改楼' : '看图和试跑'}每分钟最多 ${perMin} 次、每天 ${perDay} 次,等一会儿` : `太快了:AI 每分钟最多写 ${perMin} 次、每天 ${perDay} 次` : '太快了,歇一会儿');
 }
 
 // ---------------------------------------------------------------- 场景文件:名字带指纹,浏览器存一年
 const ASSETS = { hi: 'campus_hi.glb', lo: 'campus_lo.glb', sky: 'sky.hdr', skyLo: 'sky_lo.hdr', ao: 'ground_ao.jpg', world: 'world.json', sun: 'sky.json' };
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.glb': 'model/gltf-binary', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.hdr': 'application/octet-stream', '.md': 'text/markdown; charset=utf-8', '.gz': 'application/gzip', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.glb': 'model/gltf-binary', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.hdr': 'application/octet-stream', '.md': 'text/markdown; charset=utf-8', '.gz': 'application/gzip', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.wasm': 'application/wasm', '.nav': 'application/octet-stream', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
 const assets = new Map(); // 名字 -> { file, sha, size, br?, webp? }
 const fileSha = (f) => new Promise((res, rej) => { const h = crypto.createHash('sha256'); fs.createReadStream(f).on('data', (d) => h.update(d)).on('error', rej).on('end', () => res(h.digest('hex').slice(0, 16))); });
 let missing = [];
@@ -238,7 +238,7 @@ const whoami = (u) => ({ id: u.id, name: u.name, role: u.role, roleName: ROLES[u
 async function api(req, res, url, query) {
   // 站长授权过的访客:没登录也没带码,但浏览器里有那把钥匙,就直接登录
   const back = url === '/api/me' && req.method === 'GET' && !codeOf(req) && !sessions.find(req) && guests.claim(req);
-  const user = back ? back : url === '/api/login' || url === '/api/logout' ? null : (req.method === 'GET' || req.method === 'HEAD') && V.may(url) ? guestOf(req) : userOf(req);
+  const user = back ? back : url === '/api/login' || url === '/api/logout' || url === '/api/join' ? null : (req.method === 'GET' || req.method === 'HEAD') && V.may(url) ? guestOf(req) : userOf(req);
   const json = (data, status = 200, more = {}) => {
     const raw = Buffer.from(JSON.stringify(data)), head = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', Vary: 'Accept-Encoding', ...more };
     if (raw.length > 2000 && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) { head['Content-Encoding'] = 'gzip'; res.writeHead(status, head).end(zlib.gzipSync(raw)); } else res.writeHead(status, head).end(raw);
@@ -247,6 +247,11 @@ async function api(req, res, url, query) {
   if (!user) {
     if (req.method !== 'POST' || req.headers['sec-fetch-site'] === 'cross-site') throw new Oops(405, '只收 POST');
     if (seg[0] === 'logout') return json({}, 200, { 'Set-Cookie': [sessions.close(req, https(req)), guests.forget(https(req))] });
+    if (seg[0] === 'join') { // 全部放行开着:不用码,起个名字就进
+      V.knock(ipOf(req)); const name = V.tidyName((await readJson(req, 2000)).name); if (V.badName(name)) throw new Oops(400, name ? '这个名字用不了,换一个' : '先起个名字');
+      const r = guests.join(req, name, https(req)); if (r.fresh) log('guest-auto', r.user, { ip: ipOf(req) }); log('login', r.user, { ip: ipOf(req) });
+      return json({ me: whoami(r.user), missing }, 200, { 'Set-Cookie': [sessions.open(r.user, https(req)), ...r.set] });
+    }
     const u = who((await readJson(req, 2000)).code, ipOf(req)); if (u.agent) throw new Oops(403, '这是给 AI 用的码,进校园要用你自己的');
     log('login', u, { ip: ipOf(req) });
     return json({ me: whoami(u), missing }, 200, { 'Set-Cookie': sessions.open(u, https(req)) });
@@ -286,7 +291,7 @@ async function api(req, res, url, query) {
       if (!files.includes(seg[1])) throw new Oops(404, '没有这个脚本');
       return stream(req, res, path.join(models.source.dir, seg[1]), { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
     }
-    if (url === '/api/stats') { const all = [...sockets.values()]; return json({ online: new Set(all.filter((p) => !p.visitor).map((p) => p.user)).size + all.filter((p) => p.visitor).length }); }
+    if (url === '/api/stats') { const all = [...sockets.values()]; return json({ online: new Set(all.filter((p) => !p.visitor).map((p) => p.user)).size + all.filter((p) => p.visitor).length, admit: !!guests.opening() }); }
     if (url === '/api/my/agent') return json({ agent: !user.agent && users.hasAgent(user.id) });
     if (url === '/api/worlds') { const n = {}; for (const p of sockets.values()) n[p.world] = (n[p.world] || 0) + 1; return json({ worlds: user.visitor ? [] : worlds.list(user, query.get('mine') === '1').map((w) => ({ ...w, online: n[w.id] || 0 })), gates: worlds.gates().map((g) => ({ ...(user.visitor ? V.gate(g) : g), online: n[g.id] || 0 })), limit: user.visitor ? 0 : worlds.LIMITS.worlds }); }
     if (url === '/api/worlds/queue') { needOwner(user); return json(worlds.queue(user)); }
@@ -314,7 +319,7 @@ async function api(req, res, url, query) {
   if (seg[0] === 'worlds' && seg[2] === 'file' && !/^application\/json/.test(req.headers['content-type'] || '')) { // 传文件:正文就是文件本身
     spend(user, 3); const max = 41e6; if (Number(req.headers['content-length'] || max + 1) > max) throw new Oops(413, '要写明大小,最多 40 MB');
     if (uploads >= 3) throw new Oops(503, '这会儿传文件的人多,过几秒再试'); uploads++;
-    try { return json(await worlds.putFile(user, seg[1], query.get('name') || '', await readRaw(req, max), query.get('note'), query.get('fix'))); } finally { uploads--; }
+    try { return json(await worlds.putFile(user, seg[1], query.get('name') || '', await readRaw(req, max), query.get('note'), query.get('fix'), query.get('title'))); } finally { uploads--; }
   }
   const body = await readJson(req);
   if (url === '/api/worlds') return json({ world: worlds.create(user, body) });
@@ -370,9 +375,10 @@ async function api(req, res, url, query) {
   if (seg[0] === 'guests' && seg[1]) { // 来过的访客:授权成成员,或者从名单里拿掉
     needOwner(user);
     if (seg[1] === 'open') { // 全部放行的开关
-      if (!body.on) { guests.shut(); log('guest-shut', user); return json({ made: 0 }); }
-      const made = new Set(guests.open(body.role, body.days)); log('guest-open', user, { role: body.role, days: body.days, made: made.size });
-      for (const [ws, p] of sockets) if (made.has(p.guest)) send(ws, { t: 'granted' }); else if (p.visitor && guests.nameless(p.name)) send(ws, { t: 'say', text: '站长放行了:回菜单起个名字再进,就能一起改' });
+      const tellAll = (on) => { for (const [ws, p] of sockets) if (p.visitor) send(ws, { t: 'admit', on }); };
+      if (!body.on) { guests.shut(); tellAll(false); log('guest-shut', user); return json({ made: 0 }); }
+      const made = new Set(guests.open(body.role, body.days)); log('guest-open', user, { role: body.role, days: body.days, made: made.size }); tellAll(true);
+      for (const [ws, p] of sockets) if (made.has(p.guest)) send(ws, { t: 'granted' }); else if (p.visitor && guests.nameless(p.name)) send(ws, { t: 'say', text: '站长放行了:点“聊天”或“批注/改”,起个名字就能一起改' });
       return json({ made: made.size });
     }
     if (body.act === 'hide') { guests.hide(seg[1]); return json({}); }
@@ -405,13 +411,32 @@ function checkItem(body) {
   return body;
 }
 
-const mcp = openMcp({ who, codeOf, ipOf, spend, readJson, worlds, lab, models, records, campus: () => campus, develop, log, checkItem, root: ROOT, version: VERSION, origin: () => env.SITE_ORIGIN || `http://localhost:${PORT}` });
+// 限时链接:AI 用它把模型下到自己电脑、改好再传回来,不用带码。每条只管一件事,两小时作废;原主人的码停了,链接也跟着停
+const tickets = new Map();
+setInterval(() => { for (const [k, t] of tickets) if (t.until < Date.now()) tickets.delete(k); }, 600e3).unref();
+function issue(code, o) { if (tickets.size > 5000) throw new Oops(503, '链接发得太多了,过一会儿再要'); const k = crypto.randomBytes(18).toString('base64url'); tickets.set(k, { code, ...o, until: Date.now() + 2 * 36e5 }); return `${env.SITE_ORIGIN || `http://localhost:${PORT}`}/t/${k}`; }
+async function ticket(req, res, k) {
+  const t = tickets.get(k), user = t && t.until > Date.now() && users.find(t.code); if (!user) throw new Oops(404, '这条链接过期了,再要一条');
+  if (t.act === 'up') {
+    if (!['POST', 'PUT'].includes(req.method)) throw new Oops(405, '这条链接是用来上传的:curl -T 文件 网址'); spend(user, 3);
+    if (Number(req.headers['content-length'] || 0) > 41e6) throw new Oops(413, '最多 40 MB'); if (uploads >= 3) throw new Oops(503, '这会儿传文件的人多,过几秒再试'); uploads++;
+    try { const r = await worlds.putFile(user, t.world, t.file, await readRaw(req, 41e6), t.note, t.fix, t.title); res.writeHead(200, { 'Content-Type': TYPES['.json'], 'Cache-Control': 'no-store' }).end(JSON.stringify(r)); } finally { uploads--; }
+    return;
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') throw new Oops(405, '这条链接是用来下载的'); spend(user);
+  const f = t.what === 'source' ? { file: path.join(SOURCE, 'all.tar.gz'), name: 'blender-source.tar.gz' } : t.what === 'campus' ? { file: await campusPlain(), name: 'campus.glb' } : { ...(await worlds.plainFile(user, t.world, t.part)), name: `${t.part}.glb` };
+  log('download', user, { part: t.part || t.what }); return stream(req, res, f.file, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${f.name}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+}
+async function campusPlain() { if (!models.base.ready) throw new Oops(503, '服务器刚启动,一分钟后再试'); const out = path.join(CACHE, `campus-${models.base.key}.glb`); if (!fs.existsSync(out)) await work('unpack', { file: models.base.glb, out }, 400); return out; }
+
+const mcp = openMcp({ issue, who, codeOf, ipOf, spend, readJson, worlds, lab, models, records, campus: () => campus, develop, log, checkItem, root: ROOT, version: VERSION, origin: () => env.SITE_ORIGIN || `http://localhost:${PORT}` });
 const server = http.createServer({ requestTimeout: 15 * 60e3, headersTimeout: 20e3 }, async (req, res) => {
   let url, query;
   try { const u = new URL(req.url, 'http://x'); url = decodeURIComponent(u.pathname); query = u.searchParams; } catch { res.writeHead(400).end(); return; }
   try {
     if (url.startsWith('/api/')) return await api(req, res, url, query);
     if (url === '/mcp') return await mcp(req, res);
+    if (url.startsWith('/t/')) return await ticket(req, res, url.slice(3));
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
     const p = pages.get(url === '/index.html' ? '/' : url);
     if (p) return page(req, res, p);
@@ -437,7 +462,7 @@ const server = http.createServer({ requestTimeout: 15 * 60e3, headersTimeout: 20
       let z; try { z = await fs.promises.readFile(file); } catch { throw new Oops(404, '没有这个文件'); } // 不带 https 的局域网里,浏览器不认 br
       const raw = await new Promise((ok, no) => zlib.brotliDecompress(z, (e, d) => (e ? no(e) : ok(d)))); count?.(raw.length); res.writeHead(200, { ...head, 'Content-Length': raw.length }).end(req.method === 'HEAD' ? undefined : raw); return;
     }
-    if (/^\/b\/[0-9a-f]{32}\.(glb|webp|mp3|ogg|wav)$/.test(url)) { const user = guestOf(req), name = url.slice(3); if (user.visitor && !isPublic(name)) throw new Oops(401, V.NEED); return stream(req, res, path.join(worlds.blobs, name), { 'Content-Type': TYPES[path.extname(url)], 'Cache-Control': FOREVER, 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'none' }, 200, user.visitor ? V.meter(ipOf(req)) : null); }
+    if (/^\/b\/[0-9a-f]{32}\.(glb|webp|mp3|ogg|wav|nav)$/.test(url)) { const user = guestOf(req), name = url.slice(3); if (user.visitor && !isPublic(name)) throw new Oops(401, V.NEED); return stream(req, res, path.join(worlds.blobs, name), { 'Content-Type': TYPES[path.extname(url)], 'Cache-Control': FOREVER, 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'none' }, 200, user.visitor ? V.meter(ipOf(req)) : null); }
     if (url === '/favicon.ico') return res.writeHead(204, { 'Cache-Control': 'max-age=604800' }).end();
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('没有这个页面');
   } catch (e) {
@@ -506,8 +531,8 @@ wss.on('connection', (ws, req) => {
       const guest = user.visitor ? guests.came(req.guest, me.name) : null; if (guest) me.guest = guest.id;
       sockets.set(ws, me);
       const players = moveTo(ws, me, world);
-      send(ws, { t: 'welcome', id: me.id, world, me: user.visitor ? { ...whoami(user), name: me.name, roleName: '访客' } : whoami(user), players, ...(me.key && { key: me.key }), ...(user.role === 'owner' && { queue: records.waiting(), models: models.waiting(), worlds: worlds.waiting() }) });
-      if (guest) { const u = guests.auto(guest); if (u) log('guest-auto', u, { ip, guest: guest.id }); if (u || guests.granted(guest)) send(ws, { t: 'granted' }); else if (guests.opening() && guests.nameless(me.name)) send(ws, { t: 'say', text: '回菜单起个名字再进,就能一起改' }); }
+      send(ws, { t: 'welcome', id: me.id, world, me: user.visitor ? { ...whoami(user), name: me.name, roleName: '访客' } : whoami(user), players, ...(me.key && { key: me.key, admit: !!guests.opening() }), ...(user.role === 'owner' && { queue: records.waiting(), models: models.waiting(), worlds: worlds.waiting() }) });
+      if (guest) { const u = guests.auto(guest); if (u) log('guest-auto', u, { ip, guest: guest.id }); if (u || guests.granted(guest)) send(ws, { t: 'granted' }); else if (guests.opening() && guests.nameless(me.name)) send(ws, { t: 'say', text: '点“聊天”或“批注/改”,起个名字就能一起改' }); }
       log('in', user.visitor ? { id: `v${id}`, name: `访客 ${me.name}` } : user, { ip, world });
     } else if (m.t === 'state') {
       const was = row(p).join();
@@ -523,7 +548,7 @@ wss.on('connection', (ws, req) => {
     } else if (m.t === 'chat') {
       const text = plain(m.text, 80);
       if (!text) return;
-      if (p.visitor) return send(ws, { t: 'say', text: '聊天要邀请码' });
+      if (p.visitor) return send(ws, { t: 'say', text: guests.opening() ? '起个名字就能聊天' : '聊天要邀请码' });
       { const s = JSON.stringify({ t: 'chat', id: p.id, name: p.name, text }); for (const [to, o] of room(p.world)) if (!o.visitor) send(to, s); } // 同学聊天不给访客看
       log('chat', { id: p.user, name: p.name }, { text, ip, world: p.world });
     } else if (typeof m.m === 'string' && m.m.length < 90) { // 玩法之间传话

@@ -84,7 +84,7 @@ const DIG = { 0: 'f99f', 1: '2622', 2: 'f1f8f', 3: 'f1f1f', 4: '99f11', 5: 'f8f1
 DIG[0] = 'f999f'; DIG[1] = '26222';
 function digits(px, W, H, text, x, y, k, rgb) { for (const ch of text) { const g = DIG[ch]; if (g) for (let r = 0; r < 5; r++) for (let c = 0; c < 4; c++) if ((parseInt(g[r], 16) >> (3 - c)) & 1) for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) { const X = x + c * k + a, Y = y + r * k + b; if (X >= 0 && X < W && Y >= 0 && Y < H) { const i = (Y * W + X) * 3; px[i] = rgb[0]; px[i + 1] = rgb[1]; px[i + 2] = rgb[2]; } } x += 5 * k; } }
 
-async function view({ bake: file, layers = [], blobs, cam, top, out, w = 960, h = 540, mark = [], world }) {
+async function view({ bake: file, layers = [], blobs, cam, top, out, w = 960, h = 540, mark = [], world, only, pins = [] }) {
   const B = loadBake(file), W = Math.round(w), H = Math.round(h);
   // ---- 平行世界里加的东西,接在清单后面
   const X = { P: [], C: [], O: [], M: [] }, extra = [], names = B.objs.map((o) => o[0]); let total = B.n;
@@ -92,6 +92,7 @@ async function view({ bake: file, layers = [], blobs, cam, top, out, w = 960, h 
   const hide = new Set(), shift = new Map(), dye = new Map(), dyeM = new Map();
   const addGeo = (g, m, c, a, o) => { const pos = g.attributes.position, ix = g.index, v = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], n = (ix || pos).count; for (let i = 0; i < n; i += 3) { for (let k = 0; k < 3; k++) v[k].fromBufferAttribute(pos, ix ? ix.getX(i + k) : i + k).applyMatrix4(m); addTri([v[0].x, v[0].y, v[0].z, v[1].x, v[1].y, v[1].z, v[2].x, v[2].y, v[2].z], c, a, o); } };
   const avg = async (f) => { try { const { data } = await sharp(`${blobs}/${f.sha}.${f.ext}`).resize(1, 1).removeAlpha().raw().toBuffer({ resolveWithObject: true }); return [...data].map((x) => lin(x / 255)); } catch { return [0.6, 0.6, 0.6]; } };
+  if (only) B.objs.forEach((o, i) => { if (o[1] !== only) hide.add(i); }); // 只画这一栋,旁边的不挡
   for (const L of layers) {
     for (const e of Object.values(L.base || {})) {
       const m = e.match, s = e.set; if (s.model && L.files?.[s.model]) L.things = { ...L.things, [`${m.part}新楼`]: { model: s.model, at: [0, 0, 0] } }; let col = s.color ? hexLin(s.color) : null; if (!col && s.texture && L.files?.[s.texture]) col = await avg(L.files[s.texture]);
@@ -99,6 +100,7 @@ async function view({ bake: file, layers = [], blobs, cam, top, out, w = 960, h 
       B.objs.forEach(([tag, part, x, y, hh], i) => { if ((m.object && !(tag === m.object || tag.replace(/[\d_]+$/, '') === m.object)) || (m.part && part !== m.part) || (m.near && Math.hypot(x - m.near[0], y - m.near[1]) > (m.r ?? 3))) return; if (s.hide) hide.add(i); if (s.move || s.rot || s.scale) shift.set(i, new THREE.Matrix4().makeTranslation(...(s.move ? [s.move[0], s.move[2] || 0, -s.move[1]] : [0, 0, 0])).multiply(new THREE.Matrix4().makeTranslation(x, hh, -y)).multiply(new THREE.Matrix4().makeRotationY((s.rot || 0) * RAD)).multiply(new THREE.Matrix4().makeScale(s.scale || 1, s.scale || 1, s.scale || 1)).multiply(new THREE.Matrix4().makeTranslation(-x, -hh, y))); if (col) dye.set(i, [col, Math.min(1, s.glow || 0), m.material ? B.mats.indexOf(m.material) : -1]); });
     }
     for (const [key, s] of Object.entries(L.things || {})) {
+      if (only && key !== only && key !== `${only}新楼`) continue;
       const o = names.push(`★${key}`) - 1, at = [s.at[0], s.at[1], s.at[2] ?? world?.[key] ?? 0], root = new THREE.Matrix4().makeTranslation(at[0], at[2], -at[1]).multiply(new THREE.Matrix4().makeRotationY((s.rot || 0) * RAD));
       if (s.tilt) root.multiply(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(s.tilt[0] * RAD, 0, s.tilt[1] * RAD)));
       let c = hexLin(s.color, s.text ? '#1c4a37' : '#cfc9bd'); if (s.texture && L.files?.[s.texture]) { const a = await avg(L.files[s.texture]); c = s.color ? c.map((v, i) => v * a[i]) : a; }
@@ -159,6 +161,13 @@ async function view({ bake: file, layers = [], blobs, cam, top, out, w = 960, h 
     if (G.saturate !== undefined || G.gray) { const l = r * 0.3 + g * 0.59 + bl * 0.11, k = (G.saturate ?? 1) * (1 - (G.gray || 0)); r = l + (r - l) * k; g = l + (g - l) * k; bl = l + (bl - l) * k; } if (G.contrast) { r = (r - 0.5) * G.contrast + 0.5; g = (g - 0.5) * G.contrast + 0.5; bl = (bl - 0.5) * G.contrast + 0.5; } const br = G.brightness || 1;
     px[i * 3] = Math.max(0, Math.min(255, r * br * 255)); px[i * 3 + 1] = Math.max(0, Math.min(255, g * br * 255)); px[i * 3 + 2] = Math.max(0, Math.min(255, bl * br * 255));
   }
+  // 同学的批注:红色圆点加编号。被挡住的画成空心
+  const shown = [], dot = (X0, Y0, k, full) => { for (let y = -k; y <= k; y++) for (let x = -k; x <= k; x++) { const d2 = Math.hypot(x, y), a = X0 + x, b2 = Y0 + y; if (d2 > k || (!full && d2 < k - 2.5) || a < 0 || b2 < 0 || a >= W || b2 >= H) continue; px.set(d2 > k - 2 ? [255, 255, 255] : [225, 30, 60], (b2 * W + a) * 3); } };
+  const plate = (X0, Y0, t) => { const n2 = t.length * 15 + 5; for (let y = Y0; y < Y0 + 21; y++) for (let x = X0; x < X0 + n2; x++) if (x >= 0 && y >= 0 && x < W && y < H) px.set([20, 20, 28], (y * W + x) * 3); digits(px, W, H, t, X0 + 4, Y0 + 3, 3, [255, 235, 120]); };
+  for (const m of pins) {
+    const [x, y, z] = [m.at[0], m.at[2], -m.at[1]], c3 = { x: e[0] * x + e[4] * y + e[8] * z + e[12], y: e[1] * x + e[5] * y + e[9] * z + e[13], z: e[2] * x + e[6] * y + e[10] * z + e[14] }; if (!top && c3.z > -0.4) continue; const o = [0, 0, 0]; proj(c3, o); const X0 = Math.round(o[0]), Y0 = Math.round(o[1]); if (X0 < 4 || Y0 < 4 || X0 > W - 4 || Y0 > H - 4) continue;
+    const front = top || -c3.z < -1 / R.Z[Y0 * W + X0] + 0.5; dot(X0, Y0, front ? 9 : 7, front); plate(X0 + 11, Y0 - 10, String(m.id)); shown.push({ id: m.id, hidden: !front });
+  }
   if (top) { // 坐标格和标记
     const step = [1, 2, 5, 10, 20, 50].find((s) => top.span / s <= 14) || 50, at = (mx, my) => [((mx - top.x) / (top.span / 2) + 1) * W / 2, (1 - (my - top.y) / (top.span / 2 * H / W)) * H / 2], ink = (X0, Y0, c2, k) => { if (X0 < 0 || Y0 < 0 || X0 >= W || Y0 >= H) return; const i = (Y0 * W + X0) * 3; for (let q = 0; q < 3; q++) px[i + q] = px[i + q] * (1 - k) + c2[q] * k; };
     for (let gx = Math.ceil((top.x - top.span / 2) / step) * step; gx < top.x + top.span / 2; gx += step) { const [X0] = at(gx, 0).map(Math.round); for (let y = 0; y < H; y++) ink(X0, y, [255, 255, 255], 0.45); digits(px, W, H, String(gx), X0 + 4, 5, 3, [255, 240, 90]); }
@@ -168,7 +177,7 @@ async function view({ bake: file, layers = [], blobs, cam, top, out, w = 960, h 
   await sharp(px, { raw: { width: W, height: H, channels: 3 } }).jpeg({ quality: 82 }).toFile(out);
   // 画面里主要有什么(按占的面积)
   const big = new Map(); for (const [o, c2] of seen) { const base = o < B.objs.length, tag = names[o], k = base ? tag : `${tag}`; const z = big.get(k) || { px: 0, n: 0, at: null, best: 0 }; z.px += c2; z.n++; if (c2 > z.best) { z.best = c2; z.at = base ? [B.objs[o][2], B.objs[o][3]] : extra[o]?.at.slice(0, 2); z.part = base ? B.objs[o][1] : ''; z.text = extra[o]?.text; } big.set(k, z); }
-  return { seen: [...big].sort((p, q2) => q2[1].px - p[1].px).slice(0, 24).map(([k, z]) => ({ object: k, share: Math.round(z.px / W / H * 1000) / 10, count: z.n, near: z.at, ...(z.part && { part: z.part }), ...(z.text && { text: z.text }) })) };
+  return { pins: shown, seen: [...big].sort((p, q2) => q2[1].px - p[1].px).slice(0, 24).map(([k, z]) => ({ object: k, share: Math.round(z.px / W / H * 1000) / 10, count: z.n, near: z.at, ...(z.part && { part: z.part }), ...(z.text && { text: z.text }) })) };
 }
 
 const [, , cmd, arg] = process.argv;

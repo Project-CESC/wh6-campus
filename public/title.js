@@ -167,9 +167,16 @@ export function createTitle({ base = '/title/', name = '六中', beian = null, h
   const form = el('form', { class: 'stage login-s' }, label, el('div', { class: 'code' }, code, go), err, el('p', { class: 'fine', textContent: '每人一个,别转给别人。聊天和改动都记在你名下。' }), skip);
   // 没有码的人进门前起个名字,浏览器记着,下次自动填好
   const nick = el('input', { id: 'nick', name: 'nick', autocomplete: 'nickname', spellcheck: false, maxLength: 12, placeholder: '比如 三班小王' });
-  const nameForm = el('form', { class: 'stage login-s name-s' }, el('label', { htmlFor: 'nick', textContent: '里面怎么叫你?' }), el('div', { class: 'code' }, nick, el('button', { class: 'go', textContent: '进去' })), el('p', { class: 'fine', textContent: '在里面的人都看得到,别写手机号这类东西。空着也行,给你起一个。' }));
-  let going = null;
-  nameForm.addEventListener('submit', (e) => { e.preventDefault(); const t = going; if (!t) return; going = null; hooks.name.set(nick.value.trim()); s.wake(); s.ok(); enter(t, true); });
+  const nerr = el('p', { class: 'err', role: 'alert' }), nfine = el('p', { class: 'fine' }), ngo = el('button', { class: 'go', textContent: '进去' }), nameForm = el('form', { class: 'stage login-s name-s' }, el('label', { htmlFor: 'nick', textContent: '里面怎么叫你?' }), el('div', { class: 'code' }, nick, ngo), nerr, nfine);
+  let going = null, admit = false; // admit:站长开着“全部放行”,起个名字就是成员,整个菜单不提邀请码
+  nameForm.addEventListener('submit', async (e) => {
+    e.preventDefault(); const t = going, n = nick.value.trim(); if (ngo.disabled || (!t && !then)) return; nerr.textContent = '';
+    if (admit && (n || !t)) {
+      ngo.disabled = true; s.wake();
+      try { me = await hooks.join(n); hooks.name.set(n); s.ok(); going = null; label.textContent = '报上你的邀请码'; if (t) enter(t, true); else { const fn = then; then = null; fn(); } return; } catch (x) { if (x.status !== 403) { nerr.textContent = x.message; s.no(); return; } admit = false; words(); if (!t) { need(x.message, then); return; } } finally { ngo.disabled = false; } // 刚好关上了:逛照样能逛,别的要码
+    }
+    if (!t) return; going = null; hooks.name.set(n); s.wake(); s.ok(); enter(t, true);
+  });
   const hello = el('p'), nav = el('nav', { ariaLabel: '主菜单' }), menu = el('div', { class: 'stage menu-s' }, hello, nav);
   const sheetTitle = el('h2'), body = el('div', { class: 'body' }), sheet = el('section', { class: 'stage sheet-s' }, el('header', {}, el('button', { class: 'back', type: 'button', textContent: '‹ 返回', onclick: () => goto('menu') }), sheetTitle), body);
   const lt = el('h2'), lp = el('p'), li = el('i'), ln = el('span'), lw = el('span'), loading = el('div', { class: 'stage load-s' }, lt, lp, el('div', { class: 'line' }, li), el('div', { class: 'num' }, lw, ln));
@@ -186,12 +193,12 @@ export function createTitle({ base = '/title/', name = '六中', beian = null, h
     clearInterval(wheel);
     if (at === 'press') { const order = ['gate', 'steps', 'court', 'pond']; let i = 0; wheel = setInterval(() => scene(order[++i % 4]), 11000); }
     if (at === 'login') { scene('steps'); setTimeout(() => code.focus({ preventScroll: true }), 350); }
-    if (at === 'name') { nick.value = hooks.name.get(); scene('gate'); setTimeout(() => { nick.focus({ preventScroll: true }); nick.select(); }, 350); }
+    if (at === 'name') { nerr.textContent = ''; nfine.textContent = admit ? '起了名字就能一起聊天、一起改,都记在这个名字下。别写手机号这类东西。' : '在里面的人都看得到,别写手机号这类东西。空着也行,给你起一个。'; nick.value = hooks.name.get(); scene('gate'); setTimeout(() => { nick.focus({ preventScroll: true }); nick.select(); }, 350); }
     if (at === 'menu') { mark(sel, true); setTimeout(() => nav.children[sel]?.focus({ preventScroll: true }), 60); }
   }
 
   // 要码的事:先去填,填完接着做
-  const need = (why, fn) => { if (me) return fn(); then = fn; label.textContent = why; goto('login'); };
+  const need = (why, fn) => { if (me) return fn(); then = fn; if (admit) { going = null; goto('name'); return; } label.textContent = why; goto('login'); };
 
   // 主菜单:选到哪项,背后就换到哪处
   const items = [
@@ -201,6 +208,7 @@ export function createTitle({ base = '/title/', name = '六中', beian = null, h
     { t: '设置', s: '画质、声音、换码', bg: 'steps', do: () => settings() },
   ];
   items.forEach((x, i) => nav.append(el('button', { type: 'button', onclick: () => { s.wake(); s.ok(); mark(i, true); x.do(); }, onpointerenter: (e) => { if (e.pointerType === 'mouse') mark(i); }, onfocus: () => mark(i) }, x.t, el('small', { textContent: x.s }))));
+  const words = () => { nav.children[3].querySelector('small').textContent = admit && !me ? '画质、声音' : items[3].s; }, tailOf = () => (me ? '' : admit ? '起个名字就能一起改、一起聊。' : '想改东西、聊天,再填邀请码。');
   function mark(i, quiet) {
     if (i !== sel && !quiet) s.tick(520 + i * 60);
     sel = i;
@@ -213,9 +221,9 @@ export function createTitle({ base = '/title/', name = '六中', beian = null, h
     const next = hooks.next?.(); // 从同学发的链接来的,直接进那个世界
     if (next) { if (me || (!next.preview && hooks.free(next.world))) enter(next); else need('这个世界要邀请码才能进', () => enter(next)); return; }
     if (me && then) { const fn = then; then = null; sel = Math.max(0, sel); fn(); return; }
-    const hi = me ? `${me.name},回来了。` : '不用码,直接进去逛。', tail = me ? '' : '想改东西、聊天,再填邀请码。';
-    hello.textContent = hi + tail;
-    hooks.stats?.().then((x) => { if (x) hello.textContent = `${hi}${x.online ? `现在 ${x.online} 个人在里面。` : me ? '现在校园里没人,你是第一个。' : ''}${tail}`; }).catch(() => {});
+    const hiOf = () => (me ? `${me.name},回来了。` : admit ? '直接进去就行。' : '不用码,直接进去逛。'), hi = hiOf(), tail = tailOf();
+    words(); hello.textContent = hi + tail;
+    hooks.stats?.().then((x) => { if (x) { admit = !!x.admit; words(); } if (x) hello.textContent = `${hiOf()}${x.online ? `现在 ${x.online} 个人在里面。` : me ? '现在校园里没人,你是第一个。' : ''}${tailOf()}`; }).catch(() => {});
     if (me) hooks.warm?.();
     goto('menu');
   }
@@ -236,7 +244,7 @@ export function createTitle({ base = '/title/', name = '六中', beian = null, h
     open('平行世界', wait());
     let list;
     try { list = await hooks.worlds(); } catch (e) { body.replaceChildren(wait(e.message)); return; }
-    body.replaceChildren(...[el('p', { textContent: !me ? `${list.length ? '这几个是主世界里的玩法入口,不用码就能玩。' : '主世界里还没放玩法入口。'}同学们自己开的世界要邀请码才能看。` : list.length ? '每个世界都是从主世界分出去的,里面怎么折腾都不影响大家。' : '还没人公开世界。去“创作工坊”开第一个?' }), !me && el('p', {}, el('button', { class: 'chip', type: 'button', textContent: '填邀请码', onclick: () => need('报上你的邀请码', worlds) })),
+    body.replaceChildren(...[el('p', { textContent: !me ? `${list.length ? '这几个是主世界里的玩法入口,不用码就能玩。' : '主世界里还没放玩法入口。'}${admit ? '起个名字,就能看同学们自己开的世界。' : '同学们自己开的世界要邀请码才能看。'}` : list.length ? '每个世界都是从主世界分出去的,里面怎么折腾都不影响大家。' : '还没人公开世界。去“创作工坊”开第一个?' }), !me && el('p', {}, el('button', { class: 'chip', type: 'button', textContent: admit ? '起个名字' : '填邀请码', onclick: () => need('报上你的邀请码', worlds) })),
       el('div', { class: 'worlds' }, list.map((w) => {
         const pic = el('i');
         if (w.cover) pic.style.backgroundImage = `url("${w.cover}")`;
@@ -254,7 +262,8 @@ export function createTitle({ base = '/title/', name = '六中', beian = null, h
     open('设置', el('div', { class: 'panel' },
       el('div', { class: 'row' }, el('span', { textContent: '画质' }), chips([['hi', '高'], ['lo', '省流']], q, (v) => localStorage.setItem('q', v)), el('span', { textContent: '手机、旧电脑选省流。' })),
       el('div', { class: 'row' }, el('span', { textContent: '音乐' }), chips([['1', '开'], ['0', '关']], s.on ? '1' : '0', (v) => { if (s.on !== (v === '1')) mute.click(); })),
-      el('div', { class: 'row' }, el('span', { textContent: me?.name || '访客' }), me ? el('button', { class: 'chip', type: 'button', textContent: '退出,换个码', onclick: async () => { await hooks.logout().catch(() => {}); me = null; goto('login'); } }) : el('button', { class: 'chip', type: 'button', textContent: '填邀请码', onclick: () => need('报上你的邀请码', settings) })),
+      el('div', { class: 'row' }, el('span', { textContent: me?.name || '访客' }), me ? el('button', { class: 'chip', type: 'button', textContent: admit ? '退出' : '退出,换个码', onclick: async () => { await hooks.logout().catch(() => {}); me = null; if (admit) welcome(null); else goto('login'); } }) : el('button', { class: 'chip', type: 'button', textContent: admit ? '起个名字' : '填邀请码', onclick: () => need('报上你的邀请码', settings) }),
+        !me && admit && el('button', { class: 'chip', type: 'button', textContent: '我是老成员', onclick: () => { then = settings; label.textContent = '报上你的邀请码'; goto('login'); } })), // 站长换了台电脑也得进得来
       me && hooks.setShow && showRow()));
   }
 
@@ -271,7 +280,7 @@ export function createTitle({ base = '/title/', name = '六中', beian = null, h
     goto('load');
     lt.textContent = target.title;
     const order = Object.keys(SCENES);
-    const tips = me ? TIPS : TIPS.filter((x) => !/AI|批注|聊天|自己的平行世界/.test(x)).concat('主世界里会发光的门是同学做的小游戏,走近就能玩。', '想聊天、想动手改,点右上角的按钮填邀请码。');
+    const tips = me ? TIPS : TIPS.filter((x) => !/AI|批注|聊天|自己的平行世界/.test(x)).concat('主世界里会发光的门是同学做的小游戏,走近就能玩。', admit ? '想聊天、想动手改,点右上角的按钮起个名字。' : '想聊天、想动手改,点右上角的按钮填邀请码。');
     let i = Math.floor(Math.random() * tips.length), shown = 0;
     const turn = () => { scene(order[i % 4]); lp.textContent = tips[i++ % tips.length]; };
     turn(); wheel = setInterval(turn, 6500);
@@ -295,7 +304,7 @@ export function createTitle({ base = '/title/', name = '六中', beian = null, h
 
   (async () => {
     const ready = back.show('gate'); caption('gate');
-    const [a] = await Promise.all([hooks.resume().catch(() => null), Promise.race([ready, new Promise((r) => setTimeout(r, 4000))])]);
+    const [a] = await Promise.all([hooks.resume().catch(() => null), Promise.race([Promise.resolve(hooks.stats?.()).then((x) => { admit = !!x?.admit; }).catch(() => {}), new Promise((r) => setTimeout(r, 3000))]), Promise.race([ready, new Promise((r) => setTimeout(r, 4000))])]);
     me = a;
     root.dataset.at = 'press';
     requestAnimationFrame(() => { root.classList.add('open'); goto(hooks.inLink ? 'login' : 'press'); if (hooks.inLink) { code.value = hooks.inLink; form.requestSubmit(); } });

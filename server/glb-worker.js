@@ -1,16 +1,17 @@
 // 处理模型的重活都在这个子进程里做:就算有人传了个坏文件把它弄崩,网站也不受影响。
-// 用法(由 models.js 调用): node glb-worker.js parts|extract|check|asset|model|image|flow|tiny <json 参数>;结果打印成一行 JSON。
+// 用法(由 models.js 调用): node glb-worker.js parts|extract|check|asset|model|image|flow|tiny|sculpt|inspect|unpack|palette <json 参数>;结果打印成一行 JSON。
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { NodeIO, getBounds } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
-import { dedup, prune, dequantize, meshopt, textureCompress, clearNodeTransform, unpartition } from '@gltf-transform/functions';
+import { dedup, prune, dequantize, meshopt, textureCompress, unpartition } from '@gltf-transform/functions';
 import { MeshoptDecoder, MeshoptEncoder } from 'meshoptimizer';
 import validator from 'gltf-validator';
 import sharp from 'sharp';
 import { PARTS, FITTINGS } from './parts.config.js';
 import { raised } from '../public/lift.js';
 import { flow, tiny } from './flow.js';
+import * as S from './sculpt.js';
 
 class Bad extends Error {} // 给上传的人看的话
 const bad = (m) => { throw new Bad(m); };
@@ -136,15 +137,7 @@ async function extract({ glb, nodes, out, raise }) {
   const keep = new Set(nodes), root = doc.getRoot();
   applyLift(root.listScenes()[0], raise);
   for (const top of root.listScenes()[0].listChildren()) if (!keep.has(top.getName())) top.dispose();
-  await doc.transform(prune({ keepExtras: true }), dequantize());
-  for (const n of root.listNodes()) if (n.getMesh() && n.getMesh().listParents().filter((p) => p.propertyType === 'Node').length === 1) clearNodeTransform(n);
-  for (const ext of root.listExtensionsUsed()) if (/meshopt|quantization/.test(ext.extensionName)) ext.dispose();
-  for (const t of root.listTextures()) { // WebP 有些软件不认,换回 JPG / PNG
-    const img = sharp(t.getImage());
-    const { hasAlpha } = await img.metadata();
-    t.setImage(await (hasAlpha ? img.png() : img.jpeg({ quality: 93 })).toBuffer()).setMimeType(hasAlpha ? 'image/png' : 'image/jpeg');
-  }
-  for (const ext of root.listExtensionsUsed()) if (ext.extensionName === 'EXT_texture_webp') ext.dispose();
+  await S.plain(doc);
   fs.writeFileSync(`${out}.tmp`, await (await io()).writeBinary(doc));
   fs.renameSync(`${out}.tmp`, out);
   return { size: fs.statSync(out).size };
@@ -188,7 +181,8 @@ async function vet(buf, LIMIT) {
 }
 
 // 检查上传的楼,没问题就压成网页用的高、低两份
-async function check({ file, part, hi, lo }) {
+// part.free:位置随便放(新盖的楼、用指令大改的楼),只要还在校园附近;nav:顺便算一份碰撞网格,orig 是这栋楼原来的样子
+async function check({ file, part, hi, lo, nav, orig }) {
   const { doc, store } = await vet(fs.readFileSync(file), LIMIT);
   const root = doc.getRoot(), notes = [];
   const scene = root.getDefaultScene() || root.listScenes()[0];
@@ -220,8 +214,9 @@ async function check({ file, part, hi, lo }) {
   if (kinds.size > LIMIT.prims || prims > LIMIT.copies) bad(`零件太多:${kinds.size} 种、${prims} 块,网页会卡。把不重复的合并一下,重复的用“关联复制”(Alt+D)。最多 ${LIMIT.prims} 种、${LIMIT.copies} 块`);
   const b = getBounds(scene), box = [...b.min, ...b.max];
   if (!box.every(Number.isFinite)) bad('模型里有坏掉的顶点');
-  const c = (k, i) => (k[i] + k[i + 3]) / 2, P = part.box;
-  const out = [0, 1, 2].some((i) => box[i] < P[i] - (i === 1 ? 6 : 15) || box[i + 3] > P[i + 3] + (i === 1 ? 20 : 15));
+  const c = (k, i) => (k[i] + k[i + 3]) / 2, P = part.box || box;
+  if (part.free && [[-320, 320], [-60, 220], [-400, 260]].some(([a, z], i) => box[i] < a || box[i + 3] > z)) bad(`离校园太远了:现在在东西 ${r2(box[0])}~${r2(box[3])}、南北 ${r2(-box[5])}~${r2(-box[2])}、高 ${r2(box[1])}~${r2(box[4])}。坐标要用校园地图的绝对坐标,单位米`);
+  const out = !part.free && [0, 1, 2].some((i) => box[i] < P[i] - (i === 1 ? 6 : 15) || box[i + 3] > P[i + 3] + (i === 1 ? 20 : 15));
   if (out) {
     const w = Math.max(box[3] - box[0], box[5] - box[2]), W = Math.max(P[3] - P[0], P[5] - P[2]);
     bad(w > W * 20 || w < W / 20 ? '大小差太多,单位可能不是米' : `位置不对:中心应该在 (${r2(c(P, 0))}, ${r2(-c(P, 2))}) 附近,现在在 (${r2(c(box, 0))}, ${r2(-c(box, 2))})。改的时候别挪原点,直接在下载的那份上改`);
@@ -232,6 +227,7 @@ async function check({ file, part, hi, lo }) {
     if (!['jpeg', 'png', 'webp'].includes(meta.format)) bad('贴图只收 JPG、PNG、WebP');
     if (meta.width * meta.height > LIMIT.pixels) bad('有贴图超过 8192×8192');
   }
+  const solid = nav ? await S.walls({ scene, orig, out: nav }, KIT) : false;
   // 贴图一律重新编码,原图里夹带的东西带不进来
   const make = async (size, to) => {
     const d = await store.readBinary(await store.writeBinary(doc));
@@ -243,8 +239,13 @@ async function check({ file, part, hi, lo }) {
   const sizeLo = await make(1024, lo), sizeHi = await make(2048, hi);
   const big = P[4] - P[1];
   if (Math.abs((box[4] - box[1]) - big) > Math.max(1, big * 0.25)) notes.push(`高度从 ${r2(big)} 米变成了 ${r2(box[4] - box[1])} 米`);
-  return { tris: Math.round(tris), prims: kinds.size, copies: prims, box: box.map(r2), textures: root.listTextures().length, sizeHi, sizeLo, notes: [...new Set(notes)] };
+  return { tris: Math.round(tris), prims: kinds.size, copies: prims, box: box.map(r2), textures: root.listTextures().length, sizeHi, sizeLo, solid, notes: [...new Set(notes)] };
 }
+
+const KIT = { io, bad };
+// 按指令改完,接着走和上传一样的检查
+async function sculpt(a) { const { miss } = await S.sculpt({ ...a, out: a.tmp }, KIT); return { ...(await check({ ...a, file: a.tmp })), miss }; }
+const inspect = (a) => S.inspect(a, KIT), unpack = (a) => S.unpack(a, KIT), palette = (a) => S.palette(a, KIT);
 
 // 平行世界里用的模型:随便什么形状都行,只管大小。原点不动,动画和骨架去掉
 const FREE = { tris: 200e3, prims: 200, copies: 3000, nodes: 3000, images: 24, elements: 6e6, pixels: 8192 * 8192 };
@@ -289,7 +290,7 @@ async function asset({ file, out, kind }) {
 
 const [, , cmd, arg] = process.argv;
 try {
-  const result = await { parts, extract, check, asset, model, image, flow, tiny }[cmd](JSON.parse(arg));
+  const result = await { parts, extract, check, asset, model, image, flow, tiny, sculpt, inspect, unpack, palette }[cmd](JSON.parse(arg === '-' ? fs.readFileSync(0, 'utf8') : arg));
   console.log(JSON.stringify({ ok: true, ...result }));
 } catch (e) {
   if (!(e instanceof Bad)) console.error(e);

@@ -20,9 +20,11 @@ const HEAP = Number(process.env.WORKER_MB || 900);
 let chain = Promise.resolve();
 export function work(cmd, arg, seconds = 150) {
   const run = () => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [`--max-old-space-size=${HEAP}`, WORKER, cmd, JSON.stringify(arg)], { stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME: process.env.HOME, TEMP: process.env.TEMP, SystemRoot: process.env.SystemRoot, UV_THREADPOOL_SIZE: '1' } });
+    const child = spawn(process.execPath, [`--max-old-space-size=${HEAP}`, WORKER, cmd, '-'], { stdio: ['pipe', 'pipe', 'pipe'], // 参数从标准输入给,几千条建模指令命令行放不下
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, TEMP: process.env.TEMP, SystemRoot: process.env.SystemRoot, UV_THREADPOOL_SIZE: '1' } });
     try { os.setPriority(child.pid, 10); } catch {} // 让着网站本身
     let out = '', err = '';
+    child.stdin.on('error', () => {}); child.stdin.end(JSON.stringify(arg));
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
     const timer = setTimeout(() => child.kill('SIGKILL'), seconds * 1000);
@@ -106,6 +108,7 @@ export function openModels({ dataDir, cacheDir, source: src, log, emit, saveImag
   return {
     waiting: () => waiting().length,
     setBase(next) { base = { ...next, ready: true }; },
+    cacheDir,
     get base() { return base; },
     parts: () => base.parts.map(({ nodes, ...p }) => ({ ...p, things: nodes.length, live: data.live[p.id] || 0, claim: claimOf(p.id) })),
     // 现在换上的楼:网页据此把原来的那些物体拿掉,换成新的
@@ -155,6 +158,14 @@ export function openModels({ dataDir, cacheDir, source: src, log, emit, saveImag
       if (!fs.existsSync(out)) await work('extract', { glb: base.glb, nodes: p.nodes, out, raise: base.raise });
       return { file: out, name: `${id}-base.glb` };
     },
+
+    // 改楼的底子:live 是第几份提交(0 是最初那版)
+    liveOf: (id) => data.live[id] || 0,
+    async baseFile(id, live) {
+      const p = getPart(id), m = live && data.items.find((i) => i.id === live && i.part === id); if (m) return path.join(dir, `m${m.id}-${m.key}.src.glb`);
+      const out = path.join(cacheDir, `part-${id}-${base.key}.glb`); if (!fs.existsSync(out)) await work('extract', { glb: base.glb, nodes: p.nodes, out, raise: base.raise }); return out;
+    },
+    async palette() { if (!base.ready) throw new Oops(503, '服务器刚启动,楼栋清单还在整理,一分钟后再试'); const out = path.join(cacheDir, `palette-${base.key}.glb`); if (!fs.existsSync(out) || !fs.existsSync(`${out}.json`)) await work('palette', { glb: base.glb, out }); return out; },
 
     async upload(user, id, req, { note, images }) {
       const p = getPart(id);

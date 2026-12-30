@@ -2,14 +2,14 @@
 import { newQuickJSWASMModuleFromVariant, newVariant } from '/vendor/qjs/core.mjs';
 import base from '/vendor/qjs/variant.mjs';
 import { createVM } from './vm.js';
-import { createNav } from '../nav.js';
+import { createNav, openGrid } from '../nav.js';
 
 let vm = null, nav = null, objects = [];
 onmessage = async ({ data: m }) => {
   try {
     if (m.t === 'start') {
       const Q = await newQuickJSWASMModuleFromVariant(newVariant(base, { wasmModule: await WebAssembly.compile(m.wasm) }));
-      nav = createNav(m.world); objects = m.objects || [];
+      nav = createNav(m.world); for (const g of m.grids || []) nav.setGrid(g.key, openGrid(g.raw, g)); objects = m.objects || [];
       vm = createVM(Q, { nav, objects: () => objects });
       const r = vm.start(m.code, m.init, m.file);
       postMessage({ t: 'ops', first: true, ...r });

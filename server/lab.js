@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Oops } from './store.js';
+import { gridsIn } from '../public/nav.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.dirname(HERE);
 export const PLAYTEST = process.env.PLAYTEST !== 'off'; // 站长不想让服务器跑任何别人的脚本,就关掉它
@@ -18,7 +19,7 @@ function run(args, { input, seconds, heap }) {
     const child = spawn(process.execPath, [`--max-old-space-size=${heap}`, ...args], { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: '', UV_THREADPOOL_SIZE: '1', ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }) } });
     try { os.setPriority(child.pid, 10); } catch {}
     let out = '', err = '';
-    child.stdout.on('data', (d) => { if (out.length < 4e6) out += d; }); child.stderr.on('data', (d) => { if (err.length < 3000) err += d; });
+    child.stdout.on('data', (d) => { if (out.length < 8e6) out += d; }); child.stderr.on('data', (d) => { if (err.length < 3000) err += d; });
     child.stdin.on('error', () => {}); child.stdin.end(input || '');
     const timer = setTimeout(() => child.kill('SIGKILL'), seconds * 1000);
     child.on('error', reject);
@@ -40,17 +41,21 @@ export function openLab({ cacheDir, blobs }) {
     // 每次主世界换了楼,底片重做一份
     setCampus(c) { campus = c; for (const f of fs.readdirSync(cacheDir)) if (f.startsWith('bake-') && f !== `bake-${c.key}.bin`) fs.rmSync(path.join(cacheDir, f), { force: true }); },
     get world() { return campus?.world; },
-    async view({ layers, cam, top, w = 960, h = 540, mark }) {
+    async view({ layers, cam, top, w = 960, h = 540, mark, only, pins }) {
       const bake = await ready(), dir = path.join(cacheDir, 'shots'); fs.mkdirSync(dir, { recursive: true });
       const id = `${Date.now().toString(36)}${pictures++}`, out = path.join(dir, `${id}.jpg`), arg = path.join(dir, `${id}.json`);
       const { nav } = campus, world = {}; for (const l of layers) for (const [k, t] of Object.entries(l.things || {})) if (t.at.length < 3) t.at = [...t.at, nav.ground(t.at[0], t.at[1])];
-      try { fs.writeFileSync(arg, JSON.stringify({ bake, layers, blobs, cam, top, out, w, h, mark, world })); const r = await run([path.join(HERE, 'view-worker.js'), 'view', `@${arg}`], { seconds: 60, heap: 600 }); return { jpg: fs.readFileSync(out), seen: r.seen }; } finally { fs.rmSync(arg, { force: true }); fs.rmSync(out, { force: true }); }
+      try { fs.writeFileSync(arg, JSON.stringify({ bake, layers, blobs, cam, top, out, w, h, mark, world, only, pins })); const r = await run([path.join(HERE, 'view-worker.js'), 'view', `@${arg}`], { seconds: 60, heap: 600 }); return { jpg: fs.readFileSync(out), seen: r.seen, pins: r.pins }; } finally { fs.rmSync(arg, { force: true }); fs.rmSync(out, { force: true }); }
     },
+    // 改过的楼的碰撞网格,交给试跑的进程
+    grids(layers) { return layers.flatMap(gridsIn).map((g) => ({ ...g, file: path.join(blobs, `${g.sha}.nav`) })); },
     async playtest(o) {
       if (!PLAYTEST) throw new Oops(403, '站长关掉了服务器试跑。请本人进这个世界里试,出的错在 world_get 的 reports 里');
       if (!campus) throw new Oops(503, '服务器刚启动,场景还在整理');
       return run(LOCK, { input: JSON.stringify({ ...o, world: campus.world, objects: o.mods.some((m) => /\.\s*find\s*\(/.test(m.code)) ? campus.objects : [] }), seconds: 28, heap: 220 });
     },
+    // 跑建模脚本,拿回一串指令
+    async script(code) { if (!PLAYTEST) throw new Oops(403, '站长关掉了在服务器上跑脚本。把指令直接写进 ops,或者下载模型在自己电脑上改'); return run(LOCK, { input: JSON.stringify({ build: code }), seconds: 15, heap: 220 }); },
     async check(code, name) {
       if (!PLAYTEST) { try { new vm.Script(`(async()=>{${code}\n})`, { filename: name }); return {}; } catch (e) { return { error: `${e.name}: ${e.message}` }; } }
       return run(LOCK, { input: JSON.stringify({ check: code, name }), seconds: 10, heap: 120 });

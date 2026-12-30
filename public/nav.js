@@ -14,7 +14,43 @@ export function raised(r, x, y) {
   return r.h * k;
 }
 
+// 改过的楼自带一张“碰撞网格”(server/sculpt.js 按真实的三角面算的):平面上 0.2 米一格,每格记着从多高到多高有东西。
+// 楼占着的地方(连同它原来占的地方)只认网格,不认校园原来那些粗略的墙,所以挖出来的走廊走得进去,拆掉的楼不留空气墙。
+export function openGrid(bytes, { at = [0, 0, 0], rot = 0 } = {}) {
+  const b = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [ver, nx, ny, mm, x0, y0, total] = new Int32Array(b, 0, 7); if (ver !== 1) throw new Error('碰撞网格的版本不对');
+  const count = new Uint8Array(b, 28, nx * ny), span = new Int16Array(b, 28 + nx * ny + ((nx * ny) & 1), total * 2), first = new Uint32Array(nx * ny); let n = 0; for (let i = 0; i < count.length; i++) { first[i] = n; if (count[i] !== 255) n += count[i]; }
+  const c = mm / 1000, X = x0 / 1000, Y = y0 / 1000, a = rot * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a), H = at[2] || 0;
+  const loc = (x, y) => { const dx = x - at[0], dy = y - at[1]; return [(dx * cos + dy * sin - X) / c, (dy * cos - dx * sin - Y) / c]; };
+  const cell = (i, j) => (i < 0 || j < 0 || i >= nx || j >= ny || count[j * nx + i] === 255 ? -1 : j * nx + i);
+  return {
+    has(x, y) { const [u, v] = loc(x, y); return cell(Math.floor(u), Math.floor(v)) >= 0; },
+    // 不高于 limit 的最高一层台面
+    top(x, y, limit) { const [u, v] = loc(x, y), k = cell(Math.floor(u), Math.floor(v)); let best = null; if (k >= 0) for (let s = first[k]; s < first[k] + count[k]; s++) { const z = span[s * 2 + 1] / 100 + H; if (z <= limit && (best === null || z > best)) best = z; } return best; },
+    // 站在这儿(脚在 feet),身子会不会碰到东西
+    hit(x, y, feet, r, tall) {
+      const [u, v] = loc(x, y), q = r / c, lo = (feet + 0.5 - H) * 100, hi = (feet + tall - H) * 100;
+      for (let j = Math.floor(v - q); j <= Math.floor(v + q); j++) for (let i = Math.floor(u - q); i <= Math.floor(u + q); i++) {
+        const k = cell(i, j); if (k < 0 || !count[k]) continue; const dx = u - Math.max(i, Math.min(i + 1, u)), dy = v - Math.max(j, Math.min(j + 1, v)); if (dx * dx + dy * dy >= q * q) continue;
+        for (let s = first[k]; s < first[k] + count[k]; s++) if (span[s * 2 + 1] > lo && span[s * 2] < hi) return true;
+      }
+      return false;
+    },
+  };
+}
+// 一层内容里,哪些模型带着碰撞网格
+export function gridsIn({ key, doc }) {
+  const out = [], f = (m) => doc.files?.[m]?.nav;
+  for (const [k, e] of Object.entries(doc.base || {})) if (f(e.set?.model)) out.push({ key: `${key}:楼-${k}`, sha: f(e.set.model) });
+  for (const [k, t] of Object.entries(doc.things || {})) if (f(t.model) && !t.tilt && (t.scale ?? 1) === 1) out.push({ key: `${key}:${k}`, sha: f(t.model), at: [t.at[0], t.at[1], t.at[2] ?? 0], rot: Number(t.rot) || 0 });
+  return out;
+}
+
 export function createNav(world) {
+  const grids = new Map(), BODY = 0.2;
+  const covered = (x, y) => { for (const g of grids.values()) if (g.has(x, y)) return true; return false; };
+  const blocked = (x, y, feet) => { for (const g of grids.values()) if (g.hit(x, y, feet, BODY, 1.65)) return true; return false; };
+  const deck = (x, y, limit) => { let best = null; for (const g of grids.values()) { const z = g.top(x, y, limit); if (z !== null && (best === null || z > best)) best = z; } return best; };
+  function setGrid(key, g) { if (g) grids.set(key, g); else grids.delete(key); edges.clear(); }
   // 玩法和平行世界里摆的、能撞能站的东西:{ x, y, cos, sin, hx, hy, r, z0, z1, id }。有 r 是圆柱,没有就是转过角度的方块
   const extra = new Map();
   const local = (e, x, y) => { const dx = x - e.x, dy = y - e.y; return [dx * e.cos + dy * e.sin, dy * e.cos - dx * e.sin]; };
@@ -47,6 +83,7 @@ export function createNav(world) {
     const [bx0, by0, bx1, by1] = world.bounds;
     p.x = Math.min(bx1, Math.max(bx0, p.x));
     p.y = Math.min(by1, Math.max(by0, p.y));
+    if (grids.size && covered(p.x, p.y)) return; // 改过的楼只认它自己的网格,在 move 里挡
     // 在二层(1.2 米以上)只认上层的挡墙,楼下的柱子和墙管不着
     const low = !up || up.z <= 1.2, hood = around(p, R);
     for (const [x0, y0, x1, y1] of low ? hood.boxes : []) {
@@ -125,12 +162,14 @@ export function createNav(world) {
   }
   // 二层露台和楼梯(world.upper,z = a*x+b*y+c):给了当前高度 h 时,取高不过 h+STEP_UP 的最高一层
   function surface(x, y, h) {
-    const s = base(x, y);
-    if (h === undefined) return s;
-    let best = s;
+    let s = base(x, y); const own = grids.size > 0 && covered(x, y); if (own) s = { ...s, walk: 1 };
+    if (h === undefined) { const z = own ? deck(x, y, s.z + 0.6) : null; return z !== null && z > s.z ? { z, walk: 1, drop: true } : s; }
+    let best = s; const floor = own ? deck(x, y, h + STEP_UP) : null;
+    if (own) best = floor !== null && floor > s.z ? { z: floor, walk: 1, drop: true } : { ...s, drop: true };
     for (const [p, a, b, c] of world.upper?.floors || []) {
       const z = a * x + b * y + c;
       if (z > h + STEP_UP || z < best.z - 0.05) continue;
+      if (own && !(floor !== null && Math.abs(floor - z) < 0.35)) continue; // 楼已经改没了的那层,不能还悬在半空
       let inside = false;
       for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
         if ((p[i + 1] > y) !== (p[j + 1] > y) && x < ((p[j] - p[i]) * (y - p[i + 1])) / (p[j + 1] - p[i + 1]) + p[i]) inside = !inside;
@@ -144,10 +183,11 @@ export function createNav(world) {
 
   // 走一步:太高的坎、太深的落差和不可进入的区域走不过去,贴着边滑。p 是 { x, y, z 脚下那层的高度, air 离地多高, vz }
   function move(p, dx, dy) {
-    const x = p.x, y = p.y, feet = p.z + (p.air || 0), from = surface(x, y, feet), free = from.top || p.air > 0; // 摆出来的台子可以往下跳
+    const x = p.x, y = p.y, feet = p.z + (p.air || 0), from = surface(x, y, feet), free = from.top || from.drop || p.air > 0, held = grids.size && covered(x, y), stuck = grids.size && blocked(x, y, feet); // 摆出来的台子可以往下跳
     for (const [ax, ay] of [[dx, dy], [dx, 0], [0, dy]]) {
       p.x = x + ax; p.y = y + ay;
       collide(p, from.up && from, RADIUS, feet);
+      if (grids.size && ((!stuck && blocked(p.x, p.y, feet)) || (held && Math.hypot(p.x - x - ax, p.y - y - ay) > 0.6))) continue;
       const to = surface(p.x, p.y, feet);
       if (!from.walk || (to.walk && to.z - feet <= STEP_UP && (free || from.z - to.z <= STEP_DOWN))) { p.air = p.air > 0 || feet - to.z > STEP_DOWN ? Math.max(0, feet - to.z) : 0; p.z = to.z; return; }
     }
@@ -171,6 +211,7 @@ export function createNav(world) {
     if (x < bx0 || x > bx1 || y < by0 || y > by1) return false;
     const s = surface(x, y), p = { x, y };
     collide(p, null);
+    if (grids.size && blocked(x, y, s.z)) return false;
     return !!s.walk && Math.hypot(p.x - x, p.y - y) < 0.02;
   }
 
@@ -209,5 +250,5 @@ export function createNav(world) {
     } };
   }
   const path = (from, to) => seek(from, to).run();
-  return { world, extra, collide, base, surface, ground, move, walk, walkable, seek, path };
+  return { world, extra, grids, setGrid, blocked, collide, base, surface, ground, move, walk, walkable, seek, path };
 }

@@ -32,6 +32,12 @@ export function openGuests(dataDir, users) {
   }
   return {
     auto, nameless,
+    // 放行期间在门口起个名字就算成员。没有钥匙的先发一把
+    join(req, name, secure) {
+      if (!opened()) throw new Oops(403, '放行刚刚关上了,要邀请码才行');
+      let t = tokenOf(req), set = []; if (!t) { t = crypto.randomBytes(32).toString('base64url'); set = [cookie(t, 365 * 86400, secure)]; }
+      const was = member(byToken(t)); if (was) return { user: was, set }; const g = this.came(t, name), u = auto(g); if (!u) throw new Oops(403, '这次放行的名额满了,跟站长说一声'); return { user: u, set, fresh: true };
+    },
     opening: () => { const o = opened(); return o && { until: nowText(new Date(o.until)), role: o.role, n: o.n, max: MOST }; },
     // 开:来过的(认得出浏览器的)当场全收进来,返回收了谁
     open(role, days) {

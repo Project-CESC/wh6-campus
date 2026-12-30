@@ -1,15 +1,16 @@
 // 试跑玩法:没有画面,一个听指挥的假玩家在真的校园地形上走、按键、点击,把发生的事记下来给 AI 看。
 // 别人的脚本只在 QuickJS 沙箱里跑,这个进程本身也锁着:不能写文件、不能起进程、读不到数据和登录信息(见 lab.js 的启动参数)。
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import { newQuickJSWASMModuleFromVariant, newVariant } from 'quickjs-emscripten-core';
 import base from '@jitl/quickjs-ng-wasmfile-release-sync';
 import { createVM } from '../public/play/vm.js';
 import { createCore, solidOf } from '../public/play/core.js';
-import { createNav } from '../public/nav.js';
+import { createNav, openGrid } from '../public/nav.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const out = (o) => { fs.writeSync(1, `${JSON.stringify(o)}\n`); process.exit(0); };
+const out = (o) => { const b = Buffer.from(`${JSON.stringify(o)}\n`); for (let i = 0; i < b.length;) { try { i += fs.writeSync(1, b, i); } catch (e) { if (e.code !== 'EAGAIN') throw e; } } process.exit(0); };
 const Q = await newQuickJSWASMModuleFromVariant(newVariant(base, {}));
 
 if (input.check !== undefined) { // 只查语法:包在一个不会被调用的函数里
@@ -18,7 +19,16 @@ if (input.check !== undefined) { // 只查语法:包在一个不会被调用的�
   const e = c.dump(r.error); out({ ok: true, error: `${e.name}: ${e.message} ${(e.stack || '').trim().split('\n')[0]}`.trim() });
 }
 
-const nav = createNav(input.world), { spawn } = input.world, S = input.start || [spawn[0], spawn[1]], me = { x: S[0], y: S[1], yaw: 0, z: S.length > 2 ? nav.surface(S[0], S[1], S[2]).z : nav.ground(S[0], S[1]), air: 0, vz: 0, speed: 0, third: false };
+if (input.build !== undefined) { // 建模脚本:只负责算出一串建模指令,真正动模型的是 sculpt.js
+  const rt = Q.newRuntime(), end = Date.now() + 5000; rt.setMemoryLimit(96e6); rt.setInterruptHandler(() => Date.now() > end); const c = rt.newContext();
+  const PRE = 'const __o=[],__l=[];const b=new Proxy({},{get:(_,op)=>(o={})=>{if(__o.length>=6000)throw new Error("一次最多 6000 条指令");__o.push({...o,op:String(op)});}});const log=(...a)=>{if(__l.length<40)__l.push(a.map(x=>typeof x==="string"?x:JSON.stringify(x)).join(" ").slice(0,300));};const console={log,warn:log,error:log};';
+  const r = c.evalCode(`${PRE}(()=>{${input.build}\n})();JSON.stringify({ops:__o,log:__l})`, 'build.js');
+  if (r.error) { const e = c.dump(r.error); out({ ok: false, why: /interrupted/.test(e?.message) ? '脚本算了 5 秒还没完,停了。是不是死循环' : `脚本出错:${e?.name || ''} ${e?.message || e} ${(e?.stack || '').trim().split('\n')[0]}`.trim() }); }
+  const s = c.getString(r.value); if (s.length > 6e6) out({ ok: false, why: '脚本生成的内容太多了,分几批来' }); out({ ok: true, ...JSON.parse(s) });
+}
+
+const nav = createNav(input.world); for (const g of input.grids || []) nav.setGrid(g.key, openGrid(zlib.gunzipSync(Buffer.from(g.gz, 'base64')), g));
+const { spawn } = input.world, S = input.start || [spawn[0], spawn[1]], me = { x: S[0], y: S[1], yaw: 0, z: S.length > 2 ? nav.surface(S[0], S[1], S[2]).z : nav.ground(S[0], S[1]), air: 0, vz: 0, speed: 0, third: false };
 for (const [key, s] of input.solids || []) nav.extra.set(key, solidOf(key, s, s.at, Number(s.rot) || 0));
 let t = 0, noisy = 0; const log = [], note = (what, text) => { if (log.length < 260) log.push([r2(t), what, String(text).slice(0, 400)]); else noisy++; };
 const friends = Array.from({ length: Math.min(4, input.friends || 0) }, (_, i) => ({ id: 1000 + i, name: `同学${i + 1}`, x: me.x + 2 + i, y: me.y + 2, z: me.z, a: 0, v: 0 }));

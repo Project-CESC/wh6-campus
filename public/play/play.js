@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { createStage } from './stage.js';
 import { createAudio } from './audio.js';
 import { createCore, solidOf } from './core.js';
+import { openGrid, gridsIn } from '../nav.js';
 
 const el = (tag, props = {}, ...kids) => { const n = document.createElement(tag); for (const [k, v] of Object.entries(props)) if (k === 'class') n.className = v; else n[k] = v; n.append(...kids.flat().filter((x) => x || x === 0)); return n; };
 const RATE = 1 / 20;
@@ -30,8 +31,15 @@ export function createPlay(ctx) {
         if (s.solid) for (const [i, p] of spread(s).entries()) { const id = `${key}#${i}`; nav.extra.set(id, solidOf(id, s, [at[0] + p[0], at[1] + p[1], at[2] + p[2]], rot)); undo.push(() => nav.extra.delete(id)); }
       }
       for (const [k, e] of Object.entries(doc.base || {})) { stage.base(e.match || {}, e.set || {}, undo); if (e.set?.model) { const key = `${layer.key}:楼-${k}`; stage.put(key, { model: e.set.model }, [0, 0, 0]); layer.keys.push(key); } } // 换掉整栋楼
+      for (const g of gridsIn(layer)) walls(layer, g);
       if (doc.look) { layer.look = { look: doc.look }; stage.looks.push(layer.look); }
     } finally { current = null; }
+  }
+  // 改过的楼的碰撞网格,晚模型一步到也不要紧
+  const raws = new Map(), coming = new Set();
+  function walls(layer, g) {
+    let gone = false; layer.undo.push(() => { gone = true; nav.setGrid(g.key, null); });
+    const job = (async () => { if (!raws.has(g.sha)) { const r = await api(`/b/${g.sha}.nav`); raws.set(g.sha, new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())); } if (!gone) nav.setGrid(g.key, openGrid(raws.get(g.sha), g)); })().catch((e) => console.error('碰撞没下来', e)).finally(() => coming.delete(job)); coming.add(job);
   }
   // array 摆出来的每一份都要能碰。太多就只算前 400 个
   function spread(s) { const a = s.array; if (!a) return [[0, 0, 0]]; const st = a.step || [1, 0, 0], out = []; if (a.ring) { for (let i = 0; i < a.n && i < 400; i++) { const t = (i / a.n) * Math.PI * 2; out.push([Math.cos(t) * a.ring, Math.sin(t) * a.ring, (st[2] || 0) * i]); } return out; } const n = Array.isArray(a.n) ? a.n : [a.n]; for (let i = 0; i < (n[0] || 1); i++) for (let j = 0; j < (n[1] || 1); j++) for (let k = 0; k < (n[2] || 1) && out.length < 400; k++) out.push([i * (st[0] || 0), n.length > 1 ? j * (st[1] || 0) : i * (st[1] || 0), k * (st[2] || 0)]); return out; }
@@ -73,7 +81,7 @@ export function createPlay(ctx) {
     } catch (e) { mod.on = false; note(mod, 'error', `起不来:${e.message}`); return; }
     const line = mod.line = `${mod.layer.id}/${mod.name}`; mod.host = 0; mod.ids = [];
     const shared = await new Promise((ok) => { mod.told = ok; wsSend({ t: 'mod-in', m: line }); setTimeout(() => ok({}), 1500); });
-    if (!mod.on) return;
+    await Promise.all(coming); if (!mod.on) return;
     const tag = `${mod.layer.key}/${mod.name}`, room = mod.layer.id, undo = mod.undo = [], look = mod.look = { look: {} };
     let saved = {}; try { saved = JSON.parse(localStorage.getItem(`mod:${room}/${mod.name}`) || '{}'); } catch {}
     const within = (fn) => (...a) => { const was = current; current = mod.layer; try { return fn(...a); } finally { current = was; } }, k = (id) => `${tag}:${id}`;
@@ -95,7 +103,7 @@ export function createPlay(ctx) {
     };
     mod.worker.onerror = (e) => { note(mod, 'error', e.message || '线程出错'); halt(mod); };
     const code = mod.code;
-    mod.worker.postMessage({ t: 'start', code, file: `${mod.name}.js`, wasm, world: nav.world, objects: /wh6\s*\.\s*find/.test(code) ? objects : null, init: mod.core.start() });
+    mod.worker.postMessage({ t: 'start', code, file: `${mod.name}.js`, wasm, world: nav.world, grids: layers.flatMap(gridsIn).filter((g) => raws.has(g.sha)).map((g) => ({ ...g, raw: raws.get(g.sha) })), objects: /wh6\s*\.\s*find/.test(code) ? objects : null, init: mod.core.start() });
     panel();
   }
   function halt(mod) { if (!mod.on) return; mod.on = false; if (mod.line) wsSend({ t: 'mod-out', m: mod.line }); mod.worker?.terminate(); mod.worker = null; mod.core?.stop(); mod.core = null; for (const k of [...stage.objects.keys()]) if (k.startsWith(`${mod.layer.key}/${mod.name}:`)) stage.drop(k); panel(); if (mod.layer.gate && spotOn === mod.layer) leaveSpot(); else if (info?.gate && mod.layer.id === info.id && !mod.error) say('玩完了。点右上角“回主世界”,或者在“玩法”里再来一次'); }

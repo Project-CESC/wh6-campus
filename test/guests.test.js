@@ -68,6 +68,9 @@ test('全部放行:来过的当场收,新来的起了名字就收;没起名字�
   assert.equal((await me(blank.cookie)).status, 401); await until(() => blank.got.some((m) => m.t === 'say'), 2000, '提醒起名字');
   assert.ok(!(await users()).users.some((u) => u.name === '路人'), '点过不显示的不收');
   here.ws.close(); await sleep(60); const twin = await visit('新来的'); await until(() => twin.got.some((m) => m.t === 'granted'), 2000, '新来的'); assert.equal((await me(twin.cookie)).me.name, '新来的');
-  await flip({ on: false }); const late = await visit('晚到的'); await sleep(150); assert.ok(!late.got.some((m) => m.t === 'granted')); assert.equal((await me(late.cookie)).status, 401);
+  const say = (name, cookie) => fetch(`${s.base}/api/join`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookie && { cookie }) }, body: JSON.stringify({ name }) }); // 门口直接起名字
+  const door = await say('门口的'), jar = door.headers.getSetCookie().map((c) => c.split(';')[0]); assert.equal(door.status, 200); assert.equal((await door.json()).me.role, 'editor'); assert.equal(jar.length, 2); assert.equal((await me(jar[0])).me.name, '门口的'); assert.equal((await (await say('又来了', jar[1])).json()).me.name, '门口的', '同一个浏览器不会变成两个人');
+  assert.equal((await (await say('门口的')).json()).me.name, '门口的2'); assert.equal((await say('站长')).status, 400); assert.equal((await say('')).status, 400); assert.equal((await s.as('')('/api/stats')).data.admit, true);
+  await flip({ on: false }); assert.equal((await say('晚了')).status, 403); assert.equal((await s.as('')('/api/stats')).data.admit, false); const late = await visit('晚到的'); await sleep(150); assert.ok(!late.got.some((m) => m.t === 'granted')); assert.equal((await me(late.cookie)).status, 401);
   assert.equal((await me(was.cookie)).me.role, 'editor', '关了不影响已经收的'); for (const x of [blank, twin, late]) x.ws.close();
 });

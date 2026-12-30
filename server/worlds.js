@@ -9,6 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { clean, writeAtomic, jsonFile, Oops } from './store.js';
+import { vetOps, PART, MAX_OPS, MAX_RECIPE } from './build.js';
 
 const MAX_WORLDS = Number(process.env.WORLDS_PER_USER || 8), WORLD_BYTES = Number(process.env.WORLD_MB || 60) * 1e6, DAY_BYTES = Number(process.env.WORLD_DAY_MB || 300) * 1e6;
 const sent = new Map(); // 每人今天传了多少
@@ -50,7 +51,7 @@ export const STYLES = { arch: '拱门', ring: '光圈', sign: '牌子', booth: '
 const groupOf = (id) => id.split('_')[0].replace(/[-\d]+$/, '') || id;
 const day = (t) => new Date(t + 8 * 36e5).toISOString().slice(5, 10).replace('-', '月') + '日';
 
-export function openWorlds({ dataDir, log, emit, work, check, cover, part = () => null, edits = () => [] }) {
+export function openWorlds({ dataDir, log, emit, work, check, cover, part = () => null, edits = () => [], models = null }) {
   const dir = path.join(dataDir, 'worlds'), blobs = path.join(dataDir, 'blobs');
   for (const d of [dir, blobs]) fs.mkdirSync(d, { recursive: true });
   const worlds = new Map(), main = jsonFile(path.join(dataDir, 'main.json'), { seq: 0, layers: [], gates: [] });
@@ -91,12 +92,12 @@ export function openWorlds({ dataDir, log, emit, work, check, cover, part = () =
     emit.world(w.id, { t: 'world', id: w.id, rev: w.rev, text: user.agent ? `${user.name}改好了一版${w.note ? `:${w.note}` : ''}` : '' });
     return w.rev;
   }
-  const layerOf = (l, mods) => ({ key: l.key, id: l.id, name: l.name, author: l.author, stamp: `${l.key}-${l.rev}`, doc: { ...l.doc, files: Object.fromEntries(Object.entries(l.doc.files).map(([k, f]) => [k, { sha: f.sha, ext: f.ext, ...(f.lo && { lo: f.lo }) }])) },
+  const layerOf = (l, mods) => ({ key: l.key, id: l.id, name: l.name, author: l.author, stamp: `${l.key}-${l.rev}`, doc: { ...l.doc, files: Object.fromEntries(Object.entries(l.doc.files).map(([k, f]) => [k, { sha: f.sha, ext: f.ext, ...(f.lo && { lo: f.lo }), ...(f.nav && { nav: f.nav }) }])) },
     mods: mods ? Object.fromEntries(Object.entries(l.doc.files).filter(([k]) => k.startsWith('mods/') && (mods === true || k === `mods/${mods}.js`)).map(([k, f]) => { const code = textOf(f), m = modMeta(code), n = k.slice(5, -3); return [n, { title: m.title || n, about: m.about, auto: m.auto, scope: m.scope, code }]; })) : {} });
 
   // 没人用的文件清掉(每天一次)
   function sweep() {
-    const used = new Set(), eat = (doc) => { for (const f of Object.values(doc?.files || {})) { used.add(`${f.sha}.${f.ext}`); if (f.lo) used.add(`${f.lo}.${f.ext}`); } };
+    const used = new Set(), eat = (doc) => { for (const f of Object.values(doc?.files || {})) { used.add(`${f.sha}.${f.ext}`); if (f.lo) used.add(`${f.lo}.${f.ext}`); if (f.nav) used.add(`${f.nav}.nav`); if (f.recipe) used.add(`${f.recipe}.json`); for (const u of f.uses || []) used.add(u); } };
     for (const w of worlds.values()) { if (w.gone && Date.now() - w.gone > 30 * 864e5) { fs.rmSync(path.join(dir, w.id), { recursive: true, force: true }); worlds.delete(w.id); continue; } eat(w.doc); if (w.cover) used.add(`${w.cover}.webp`); for (const r of revs(w.id)) { try { eat(readRev(w.id, r).doc); } catch {} } }
     for (const l of [...main.data.layers, ...main.data.gates]) { eat(l.doc); for (const h of l.was || []) eat(h.doc); }
     for (const f of fs.readdirSync(blobs)) if (!used.has(f) && Date.now() - fs.statSync(path.join(blobs, f)).mtimeMs > 864e5) fs.rmSync(path.join(blobs, f), { force: true });
@@ -104,18 +105,53 @@ export function openWorlds({ dataDir, log, emit, work, check, cover, part = () =
   setTimeout(() => { try { sweep(); } catch (e) { console.error('清理文件时出错', e); } }, Number(process.env.SWEEP_AFTER || 600e3)).unref();
   setInterval(() => { try { sweep(); } catch (e) { console.error('清理文件时出错', e); } }, 864e5).unref();
 
+  // ---------------- 楼:原有的楼记在 base 里(part-代号),新盖的楼是一样东西(things[代号]),模型都叫 parts/代号.glb
+  const buildingIn = (doc, id) => { for (const [k, b] of Object.entries(doc.base)) if (b.match.part === id && b.set.model && !b.match.object && !b.match.near) return { key: k, box: 'base', name: b.set.model, f: doc.files[b.set.model], item: b }; const t = doc.things[id]; return t?.model?.startsWith('parts/') ? { key: id, box: 'things', name: t.model, f: doc.files[t.model], item: t } : null; };
+  const isNew = (t) => !!t?.model?.startsWith('parts/');
+  // 同一栋楼好几层都改过的话只留最上面那一版,不然两栋叠在一起
+  function single(layers) {
+    const seen = new Set(), out = [...layers];
+    for (let i = out.length - 1; i >= 0; i--) { const d = out[i].doc, base = {}, things = {}; for (const [k, b] of Object.entries(d.base)) { const id = b.set.model && b.match.part; if (id && seen.has(id)) continue; if (id) seen.add(id); base[k] = b; } for (const [k, t] of Object.entries(d.things)) { if (isNew(t)) { if (seen.has(k)) continue; seen.add(k); } things[k] = t; } out[i] = { ...out[i], doc: { ...d, base, things } }; }
+    return out;
+  }
+  const recipeOf = (f) => { if (!f?.recipe) return null; try { return JSON.parse(fs.readFileSync(path.join(blobs, `${f.recipe}.json`), 'utf8')); } catch { return null; } };
+  // 主世界现在用的是哪一版:先看并进来的平行世界,再看站长换上的
+  const mainBuilding = (id, but) => { for (const l of [...main.data.layers].reverse()) if (l.on && l.id !== but) { const b = buildingIn(l.doc, id); if (b) return { ...b, author: l.author }; } return null; };
+  function lineage(id, b) { // 从什么底子、经过哪些指令变成现在这样
+    if (!b) return { base: part(id) ? { live: models.liveOf(id) } : { empty: true }, ops: [], uses: [] };
+    const r = recipeOf(b.f); return r ? { base: r.base, ops: r.ops, uses: r.uses || {} } : { base: { sha: b.f.sha }, ops: [], uses: {} };
+  }
+  const busy = new Set();
+  function knownPart(id, fresh) { if (!models?.base.ready) throw new Oops(503, '服务器刚启动,楼栋清单还在整理,一分钟后再试'); if (part(id)) return part(id); if (!PART.test(id) || !/^[a-z][a-z0-9]+$/.test(id)) throw new Oops(400, `没有 ${clean(id, 20)} 这栋楼。要盖新楼,代号用小写字母开头,只含字母和数字,比如 library`); if (!fresh) throw new Oops(404, `没有 ${id} 这栋楼。有这些:${models.base.parts.map((p) => p.id).join('、')}`); return null; }
+  const tmpName = () => { const d = path.join(dataDir, 'tmp'); fs.mkdirSync(d, { recursive: true }); return path.join(d, crypto.randomBytes(6).toString('hex')); };
+  const pay = (user, n) => { const d = Math.floor(Date.now() / 864e5), was = sent.get(user.id), u = was?.day === d ? was : { day: d, n: 0 }; if (u.n + n > DAY_BYTES) throw new Oops(429, `今天传的文件超过 ${DAY_BYTES / 1e6} MB 了,明天再来`); u.n += n; sent.set(user.id, u); };
+  const roomy = () => { const st = fs.statfsSync(blobs); if (st.bavail * st.bsize < 1.5e9) throw new Oops(507, '服务器硬盘快满了,跟站长说一声'); };
+  // 把做好的一栋楼放进世界
+  function settle(user, w, id, t, info, { note, fix, title, more = {} }) {
+    const name = `parts/${id}.glb`, hi = store(fs.readFileSync(`${t}.hi`), 'glb'), lo = store(fs.readFileSync(`${t}.lo`), 'glb'), nav = info.solid ? store(fs.readFileSync(`${t}.nav`), 'nav') : null;
+    if (w.gone) throw new Oops(404, '这个世界刚被删了'); const doc = structuredClone(w.doc), was = buildingIn(doc, id), f = { ...hi, size: hi.size + lo.size + (nav?.size || 0), lo: lo.sha, ...(nav && { nav: nav.sha }), box: info.box, tris: info.tris, part: id, ...more };
+    if (!doc.files[name] && Object.keys(doc.files).length >= LIMITS.files) throw new Oops(409, `一个世界最多 ${LIMITS.files} 个文件`);
+    if (bytes(w) - (doc.files[name]?.size || 0) + f.size > WORLD_BYTES) throw new Oops(413, `这个世界的文件超过 ${WORLD_BYTES / 1e6} MB 了`);
+    if (was && was.name !== name) delete doc.files[was.name]; doc.files[name] = f; fix = clean(fix, 300) || was?.item.fix;
+    if (part(id)) { if (was) delete doc.base[was.key]; doc.base[`part-${id}`] = { match: { part: id }, set: { hide: true, model: name }, ...(fix && { fix }) }; } else {
+      if (doc.things[id] && !isNew(doc.things[id])) throw new Oops(409, `这个世界里已经有一样叫 ${id} 的东西了,换个代号`);
+      const from = was?.item || mainBuilding(id, w.id)?.item; doc.things[id] = { ...(from || { at: [0, 0, 0] }), model: name, name: clean(title, 12) || from?.name || id, ...(fix && { fix }) };
+    }
+    return { rev: commit(user, w, doc, note), size: f.size };
+  }
+
   // ---------------- 挑着合并用的几个小工具
   const partName = (id) => part(id)?.name || id;
   function mapItems(doc) {
     const g = new Map(), out = [];
-    for (const [k, t] of Object.entries(doc.things)) { const n = groupOf(k); if (!g.has(n)) g.set(n, []); g.get(n).push([k, t]); }
-    for (const [n, l] of g) { const t = l[0][1], what = t.kind === 'npc' ? '人物' : t.model ? '模型' : t.item || t.shape || (t.text ? '牌子' : '东西'); out.push({ key: `t:${n}`, kind: 'map', line: l.some(([, x]) => x.fix) ? 'fix' : 'free', title: t.label || t.name || (t.text && t.text.slice(0, 12)) || n, what: `${what}${l.length > 1 ? ` ×${l.length}` : ''}`, n: l.length, at: t.at, fix: l.find(([, x]) => x.fix)?.[1].fix }); }
-    for (const [k, b] of Object.entries(doc.base)) { const m = b.match, s = b.set, verb = [s.model && '换成新模型', s.hide && !s.model && '去掉', s.move && '挪动', s.rot !== undefined && '转向', s.scale !== undefined && '改大小', (s.color || s.texture) && '换外观', s.glow !== undefined && '发光'].filter(Boolean).join('、') || '改动'; const whole = m.part && !m.object && !m.near; out.push({ key: `b:${k}`, kind: 'map', real: true, line: b.fix ? 'fix' : 'free', title: `${whole ? partName(m.part) : m.object || `全校的 ${m.material}`}:${verb}`, what: '学校原有的', at: m.near || (whole ? middle(m.part) : undefined), fix: b.fix }); }
+    for (const [k, t] of Object.entries(doc.things)) { const n = isNew(t) ? k : groupOf(k); if (!g.has(n)) g.set(n, []); g.get(n).push([k, t]); }
+    for (const [n, l] of g) { const t = l[0][1], what = isNew(t) ? '新盖的楼' : t.kind === 'npc' ? '人物' : t.model ? '模型' : t.item || t.shape || (t.text ? '牌子' : '东西'); out.push({ key: `t:${n}`, kind: 'map', line: l.some(([, x]) => x.fix) ? 'fix' : 'free', title: t.label || t.name || (t.text && t.text.slice(0, 12)) || n, what: `${what}${l.length > 1 ? ` ×${l.length}` : ''}`, n: l.length, at: t.at, fix: l.find(([, x]) => x.fix)?.[1].fix }); }
+    for (const [k, b] of Object.entries(doc.base)) { const m = b.match, s = b.set, f = s.model && doc.files[s.model], verb = [s.model && (f?.edits ? `改建模 ${f.edits} 处` : '换成新模型'), s.hide && !s.model && '去掉', s.move && '挪动', s.rot !== undefined && '转向', s.scale !== undefined && '改大小', (s.color || s.texture) && '换外观', s.glow !== undefined && '发光'].filter(Boolean).join('、') || '改动'; const whole = m.part && !m.object && !m.near; out.push({ key: `b:${k}`, kind: 'map', real: true, line: b.fix ? 'fix' : 'free', title: `${whole ? partName(m.part) : m.object || `全校的 ${m.material}`}:${verb}`, what: '学校原有的', at: m.near || (whole ? middle(m.part) : undefined), fix: b.fix }); }
     if (Object.keys(doc.look).length) out.push({ key: 'look', kind: 'map', line: 'free', title: '天气和画风', what: Object.keys(doc.look).join('、') });
     return out;
   }
   const middle = (id) => { const b = part(id)?.box; return b ? [Math.round((b[0] + b[3]) / 2), Math.round(-(b[2] + b[5]) / 2)] : undefined; };
-  const idsOf = (doc, key) => { const [t, ...r] = key.split(':'), n = r.join(':'); return t === 't' ? Object.keys(doc.things).filter((k) => groupOf(k) === n) : t === 'b' ? (doc.base[n] ? [n] : []) : []; };
+  const idsOf = (doc, key) => { const [t, ...r] = key.split(':'), n = r.join(':'); return t === 't' ? Object.keys(doc.things).filter((k) => (isNew(doc.things[k]) ? k : groupOf(k)) === n) : t === 'b' ? (doc.base[n] ? [n] : []) : []; };
   const same = (a, b, { key }) => (key === 'look' ? JSON.stringify(a.look) === JSON.stringify(b.look) : (() => { const f = (d) => JSON.stringify(idsOf(d, key).sort().map((k) => { const x = key[0] === 't' ? d.things[k] : d.base[k]; return [k, x, ...[x.model, x.texture, x.set?.model, x.set?.texture].filter(Boolean).map((p) => d.files[p]?.sha)]; })); return f(a) === f(b); })());
   // 把 from 里挑中的几条并进 into。x: 开头的是从主世界拿掉
   function merge(into, from, keys, keepMods) {
@@ -142,6 +178,7 @@ export function openWorlds({ dataDir, log, emit, work, check, cover, part = () =
       if (!l.on || l.id === w.id) continue;
       if (item.key === 'look') { const k = Object.keys(doc.look).filter((x) => l.doc.look[x] !== undefined); if (k.length) say(l, `的“${l.name}”已经改过 ${k.join('、')}`); continue; }
       for (const i of idsOf(doc, item.key)) {
+        if (item.key[0] === 't' && isNew(doc.things[i]) && isNew(l.doc.things[i])) say(l, `也改了 ${l.doc.things[i].name || i} 这栋楼`);
         if (item.key[0] === 'b') { for (const b of Object.values(l.doc.base)) if (hitBase(doc.base[i], b)) say(l, `的“${l.name}”也动了这里的 ${b.match.object || (b.match.part && partName(b.match.part)) || b.match.material}`); } else { const t = doc.things[i]; for (const u of Object.values(l.doc.things)) if (!t.array && !u.array && !t.model && !u.model && Math.hypot(t.at[0] - u.at[0], t.at[1] - u.at[1]) < (wide(t) + wide(u)) * 0.35 && Math.abs((t.at[2] ?? 0) - (u.at[2] ?? 0)) < 1.5) say(l, `的“${l.name}”在同一处放了东西`); }
       }
     }
@@ -169,18 +206,18 @@ export function openWorlds({ dataDir, log, emit, work, check, cover, part = () =
     },
     play(user, id, { pick, rev } = {}) {
       const on = main.data.layers.filter((l) => l.on), gates = main.data.gates.filter((g) => g.on);
-      if (id === 'main') return { id: 'main', name: '主世界', author: '', rev: main.data.seq, canEdit: false, shared: true, layers: on.map((l) => layerOf(l, false)), gates: gates.map(gateOf) };
+      if (id === 'main') return { id: 'main', name: '主世界', author: '', rev: main.data.seq, canEdit: false, shared: true, layers: single(on.map((l) => layerOf(l, false))), gates: gates.map(gateOf) };
       const g = String(id).startsWith('e:') && gates.find((x) => `e:${x.key}` === id);
-      if (g) return { id, name: g.name, about: g.about, author: g.author, rev: g.rev, canEdit: false, shared: true, gate: g.key, world: g.id, layers: [...on.filter((l) => l.id !== g.id).map((l) => layerOf(l, false)), layerOf({ ...g, key: `e${g.key}`, id: `e:${g.key}` }, g.mod)] };
+      if (g) return { id, name: g.name, about: g.about, author: g.author, rev: g.rev, canEdit: false, shared: true, gate: g.key, world: g.id, layers: single([...on.filter((l) => l.id !== g.id).map((l) => layerOf(l, false)), layerOf({ ...g, key: `e${g.key}`, id: `e:${g.key}` }, g.mod)]) };
       const w = get(user, id); let doc = w.doc;
       if (rev && Number(rev) !== w.rev) { if (user.role !== 'owner' && !canEdit(user, w)) throw new Oops(403, '只有作者和站长能看旧版'); try { doc = readRev(id, rev).doc; } catch { throw new Oops(404, '没有这一版'); } }
       const old = main.data.layers.find((l) => l.id === w.id);
       if (pick) doc = merge(old?.doc, doc, pick, true); // 站长看“只并这几条”之后的样子
-      return { id: w.id, name: w.name, about: w.about, author: w.author, rev: w.rev, canEdit: canEdit(user, w), shared: !!w.shared, layers: [...(w.base === 'clean' ? [] : on.filter((l) => l.id !== w.id).map((l) => layerOf(l, false))), layerOf({ ...w, doc, key: `w${w.id}`, rev: `${w.rev}${pick ? `-${pick.join()}` : ''}` }, true)] };
+      return { id: w.id, name: w.name, about: w.about, author: w.author, rev: w.rev, canEdit: canEdit(user, w), shared: !!w.shared, layers: single([...(w.base === 'clean' ? [] : on.filter((l) => l.id !== w.id).map((l) => layerOf(l, false))), layerOf({ ...w, doc, key: `w${w.id}`, rev: `${w.rev}${pick ? `-${pick.join()}` : ''}` }, true)]) };
     },
     // 主世界和开着的入口用到的文件,访客只能下这些
     stamp: () => `${main.data.seq}|${[...main.data.layers, ...main.data.gates].map((x) => `${x.key}${x.on ? '+' : '-'}${x.rev}`)}|${main.data.gates.map((g) => worlds.get(g.id)?.cover || '')}`,
-    openFiles() { const out = new Set(); for (const l of [...main.data.layers, ...main.data.gates]) if (l.on) for (const f of Object.values(l.doc.files || {})) if (f.ext !== 'js') { out.add(`${f.sha}.${f.ext}`); if (f.lo) out.add(`${f.lo}.${f.ext}`); } for (const g of main.data.gates) { const c = g.on && worlds.get(g.id)?.cover; if (c) out.add(`${c}.webp`); } return out; },
+    openFiles() { const out = new Set(); for (const l of [...main.data.layers, ...main.data.gates]) if (l.on) for (const f of Object.values(l.doc.files || {})) if (f.ext !== 'js') { out.add(`${f.sha}.${f.ext}`); if (f.lo) out.add(`${f.lo}.${f.ext}`); if (f.nav) out.add(`${f.nav}.nav`); } for (const g of main.data.gates) { const c = g.on && worlds.get(g.id)?.cover; if (c) out.add(`${c}.webp`); } return out; },
     // 在原地玩:只取这个玩法和它附近的摆设
     spot(user, key) {
       const g = main.data.gates.find((x) => x.key === key && x.on); if (!g) throw new Oops(404, '这个入口关了');
@@ -240,15 +277,47 @@ export function openWorlds({ dataDir, log, emit, work, check, cover, part = () =
     },
     look(user, id, look, note) { const w = get(user, id, true), odd = [], l = take(LOOK, look && typeof look === 'object' ? look : {}, 'look', odd); if (!Object.keys(l).length) throw new Oops(400, `没有能用的字段:${odd.join(';')}`); const doc = structuredClone(w.doc); for (const [k, v] of Object.entries(l)) if (v === null) delete doc.look[k]; else doc.look[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...doc.look[k], ...v } : v; return { rev: commit(user, w, doc, note || '调了画风'), look: doc.look, warnings: odd }; },
 
-    async putFile(user, id, name, buf, note, fix) {
+    // ---------------- 直接改楼的几何。每次都从底子重做一遍全部指令,所以改多少次贴图都不会糊,哪条指令都能单独撤掉
+    building(user, id, pid) { // 这个世界里这栋楼现在的样子
+      const p = knownPart(pid, true), w = id === 'main' ? null : get(user, id), own = w && buildingIn(w.doc, pid), up = w?.base === 'clean' ? null : mainBuilding(pid, w?.id), b = own || up, line = lineage(pid, b); if (!p && !b) throw new Oops(404, `还没有 ${pid} 这栋楼。用 building_edit 盖一栋`);
+      const theirs = own && up ? lineage(pid, up).ops.filter((o) => !line.ops.some((x) => x.k === o.k)).length : 0;
+      return { part: pid, name: p?.name || b.item.name || pid, own: !!own, by: own ? w.author : up?.author, behind: theirs, sha: b?.f.sha, file: b ? async () => blobPath(b.f) : () => models.baseFile(pid, models.liveOf(pid)), ops: line.ops };
+    },
+    async build(user, id, pid, { ops = [], drop, sync, note, fix, title, tag }) {
+      const w = get(user, id, true), p = knownPart(pid, true), own = buildingIn(w.doc, pid), up = w.base === 'clean' ? null : mainBuilding(pid, w.id);
+      if (!p && !own && !up && !ops.length) throw new Oops(400, '新楼还是空的,给 ops 或 script'); const { ok, odd } = vetOps(ops, tag); if (ops.length && !ok.length) throw new Oops(400, `一条都没成:${odd.slice(0, 8).join(';')}`);
+      const lock = `${id}/${pid}`; if (busy.has(lock)) throw new Oops(409, '上一批还在做,等它回话再发下一批'); busy.add(lock); const t = tmpName();
+      try {
+        roomy(); let line = lineage(pid, own || up), took = 0, gone = 0;
+        if (sync && own && up) { const u = lineage(pid, up), mine = line.ops.filter((o) => !u.ops.some((x) => x.k === o.k)); took = u.ops.filter((o) => !line.ops.some((x) => x.k === o.k)).length; line = { base: u.base, ops: [...u.ops, ...mine], uses: { ...u.uses, ...line.uses } }; }
+        if (drop?.length) { const n = line.ops.length; line.ops = line.ops.filter((o) => !drop.some((d) => o.k === d || o.k.startsWith(`${d}.`) || (o.op !== 'remove' && o.name === d))); gone = n - line.ops.length; if (!gone) throw new Oops(404, `没找到要撤的:${drop.slice(0, 5).join('、')}。编号看 building_get 的 edits`); }
+        const all = [...line.ops, ...ok]; if (all.length > MAX_OPS) throw new Oops(413, `一栋楼最多 ${MAX_OPS} 条指令。重复的用 array 或 copy,或者下载模型在 Blender 里做`);
+        const uses = { ...line.uses }; for (const o of ok) if (o.texture) { const f = w.doc.files[o.texture]; if (!f) throw new Oops(404, `还没有 ${o.texture},先用 file_put 或 building_file 传上来`); const n = uses[o.texture] && uses[o.texture] !== `${f.sha}.${f.ext}` ? `files/${f.sha.slice(0, 8)}.${f.ext}` : o.texture; uses[n] = `${f.sha}.${f.ext}`; o.texture = n; }
+        const recipe = { v: 1, base: line.base, ops: all, uses }, text = JSON.stringify(recipe); if (text.length > MAX_RECIPE) throw new Oops(413, '指令太大了。复杂的形状下载模型在 Blender 里做,再传回来');
+        const file = line.base.sha ? path.join(blobs, `${line.base.sha}.glb`) : line.base.empty ? null : await models.baseFile(pid, line.base.live), orig = p ? await models.baseFile(pid, 0) : null, P = p?.box, at = P ? [(P[0] + P[3]) / 2, P[1] - 0.5, (P[2] + P[5]) / 2] : [0, -1, 0];
+        const { ok: _, miss, ...info } = await work('sculpt', { file, pal: await models.palette(), ops: all, files: Object.fromEntries(Object.entries(uses).map(([k, f]) => [k, path.join(blobs, f)])), at, tmp: `${t}.glb`, part: { id: pid, box: P, free: true }, hi: `${t}.hi`, lo: `${t}.lo`, nav: `${t}.nav`, orig });
+        pay(user, info.sizeHi + info.sizeLo); const r = store(Buffer.from(text), 'json'), done = settle(user, w, pid, t, info, { note: note || `改了 ${p?.name || title || pid} 的建模`, fix, title, more: { recipe: r.sha, edits: all.length, uses: [...Object.values(uses), ...(line.base.sha ? [`${line.base.sha}.glb`] : [])] } });
+        const lost = miss.filter((k) => ok.some((o) => o.k === k)).map((k) => { const o = ok.find((x) => x.k === k); return `第 ${Number(k.split('.')[1]) + 1} 条 ${o.op}: 什么都没碰到,范围或名字可能不对`; });
+        return { ...done, part: pid, batch: ok.length ? tag : undefined, applied: ok.length, ...(gone && { dropped: gone }), ...(sync && { synced: took }), total: all.length, tris: info.tris, box: info.box, warnings: [...odd, ...lost, ...info.notes.filter((x) => !/^高度从/.test(x))].slice(0, 30) };
+      } finally { busy.delete(lock); for (const x of ['.glb', '.hi', '.lo', '.nav']) fs.rmSync(t + x, { force: true }); }
+    },
+    // 看由哪些小块组成;换成能下载的 .glb
+    async inspect(user, id, pid, { box, material, limit }) { const b = api.building(user, id, pid); return { b, ...(await work('inspect', { file: await b.file(), box, material, limit })) }; },
+    async plainFile(user, id, pid) { const b = api.building(user, id, pid); if (!b.sha) return { file: await b.file(), name: b.name }; for (const f of fs.readdirSync(models.cacheDir)) if (f.startsWith('plain-') && Date.now() - fs.statSync(path.join(models.cacheDir, f)).mtimeMs > 864e5) fs.rmSync(path.join(models.cacheDir, f), { force: true }); const out = path.join(models.cacheDir, `plain-${b.sha}.glb`); if (!fs.existsSync(out)) await work('unpack', { file: await b.file(), out }); return { file: out, name: b.name }; },
+
+    async putFile(user, id, name, buf, note, fix, title) {
       const w = get(user, id, true);
       if (!FILE.test(name)) throw new Oops(400, '文件名要像 mods/tag.js、files/wall.png、files/ufo.glb、files/song.mp3 或 README.md,英文、数字、中文、- 和 _ 都行');
       if (!w.doc.files[name] && Object.keys(w.doc.files).length >= LIMITS.files) throw new Oops(409, `一个世界最多 ${LIMITS.files} 个文件`);
       if (bytes(w) + buf.length > WORLD_BYTES) throw new Oops(413, `这个世界的文件超过 ${WORLD_BYTES / 1e6} MB 了`);
       const st = fs.statfsSync(blobs); if (st.bavail * st.bsize < 1.5e9) throw new Oops(507, '服务器硬盘快满了,跟站长说一声');
       const ext = name.split('.').at(-1).toLowerCase(), whole = name.startsWith('parts/') ? name.slice(6, -4) : ''; let f, info = {};
-      if (whole && !part(whole)) throw new Oops(404, `没有 ${whole} 这栋楼,名字从 campus_parts 里抄`);
-      const day0 = Math.floor(Date.now() / 864e5), used = sent.get(user.id); const u = used?.day === day0 ? used : { day: day0, n: 0 }; if (u.n + buf.length > DAY_BYTES) throw new Oops(429, `今天传的文件超过 ${DAY_BYTES / 1e6} MB 了,明天再来`); u.n += buf.length; sent.set(user.id, u);
+      if (whole) knownPart(whole, true);
+      pay(user, buf.length);
+      if (whole) { // 在自己电脑上改好的整栋楼(或者一栋新楼)
+        if (buf.length > 40e6) throw new Oops(413, '一栋楼最多 40 MB'); const t = tmpName(), lock = `${id}/${whole}`; if (busy.has(lock)) throw new Oops(409, '这栋楼上一批还在做,等一下再传'); busy.add(lock);
+        try { fs.writeFileSync(t, buf); const p = part(whole), { ok, solid, ...r } = await work('check', { file: t, part: p ? { id: whole, box: p.box } : { id: whole, free: true }, hi: `${t}.hi`, lo: `${t}.lo`, nav: `${t}.nav`, orig: p ? await models.baseFile(whole, 0) : null }); return { ...settle(user, w, whole, t, { ...r, solid }, { note: note || `传了 ${p?.name || title || whole} 的模型`, fix, title }), file: name, ...r }; } finally { busy.delete(lock); for (const x of ['', '.hi', '.lo', '.nav']) fs.rmSync(t + x, { force: true }); }
+      }
       if (ext === 'js' || ext === 'md') {
         const text = buf.toString('utf8'); if (buf.length > 200e3 || text.includes('\0')) throw new Oops(413, '文本最多 200 KB');
         if (ext === 'js') { const r = await check(text, name); if (r.error) throw new Oops(422, `脚本有语法错误,没存:${r.error}`); info = modMeta(text); }
@@ -258,17 +327,16 @@ export function openWorlds({ dataDir, log, emit, work, check, cover, part = () =
         if (!(ext === 'wav' ? /^RIFF....WAVE/s.test(m) : ext === 'ogg' ? m.startsWith('OggS') : m.startsWith('ID3') || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0))) throw new Oops(415, `内容不是 ${ext}`);
         f = store(buf, ext);
       } else {
-        if (buf.length > (whole ? 40e6 : 15e6)) throw new Oops(413, '图片和模型最多 15 MB');
+        if (buf.length > 15e6) throw new Oops(413, '图片和模型最多 15 MB');
         const tmp = path.join(dataDir, 'tmp', `${crypto.randomBytes(6).toString('hex')}`); fs.mkdirSync(path.dirname(tmp), { recursive: true }); fs.writeFileSync(tmp, buf);
-        try { const { ok, ...r } = await work(whole ? 'check' : ext === 'glb' ? 'model' : 'image', whole ? { file: tmp, part: part(whole), hi: `${tmp}.out`, lo: `${tmp}.lo` } : { file: tmp, out: `${tmp}.out` }); info = r; f = store(fs.readFileSync(`${tmp}.out`), ext === 'glb' ? 'glb' : 'webp'); if (whole) { const lo = store(fs.readFileSync(`${tmp}.lo`), 'glb'); f = { ...f, lo: lo.sha, size: f.size + lo.size }; } } finally { for (const x of [tmp, `${tmp}.out`, `${tmp}.lo`]) fs.rmSync(x, { force: true }); }
+        try { const { ok, ...r } = await work(ext === 'glb' ? 'model' : 'image', { file: tmp, out: `${tmp}.out` }); info = r; f = store(fs.readFileSync(`${tmp}.out`), ext === 'glb' ? 'glb' : 'webp'); } finally { for (const x of [tmp, `${tmp}.out`]) fs.rmSync(x, { force: true }); }
       }
       if (w.gone) throw new Oops(404, '这个世界刚被删了');
       const doc = structuredClone(w.doc); doc.files[name] = { ...f, ...(ext === 'glb' && { box: info.box, tris: info.tris }) };
-      if (whole) { const old = doc.base[`part-${whole}`]; doc.base[`part-${whole}`] = { match: { part: whole }, set: { hide: true, model: name }, ...((fix || old?.fix) && { fix: clean(fix, 300) || old.fix }) }; } // 传整栋楼就是换掉它
       return { rev: commit(user, w, doc, note || `传了 ${name}`), file: name, size: f.size, ...info };
     },
     getFile(user, id, name) { const w = get(user, id), f = w.doc.files[name]; if (!f) throw new Oops(404, `没有 ${name}。有这些:${Object.keys(w.doc.files).join('、') || '一个都没有'}`); return { ...f, path: blobPath(f), ...(['js', 'md'].includes(f.ext) && { text: textOf(f) }) }; },
-    dropFile(user, id, name) { const w = get(user, id, true); if (!w.doc.files[name]) throw new Oops(404, `没有 ${name}`); const doc = structuredClone(w.doc); delete doc.files[name]; for (const [k, b] of Object.entries(doc.base)) if (b.set.model === name) delete doc.base[k]; return { rev: commit(user, w, doc, `删了 ${name}`) }; },
+    dropFile(user, id, name) { const w = get(user, id, true); if (!w.doc.files[name]) throw new Oops(404, `没有 ${name}`); const doc = structuredClone(w.doc); delete doc.files[name]; for (const [k, b] of Object.entries(doc.base)) if (b.set.model === name) delete doc.base[k]; for (const [k, t] of Object.entries(doc.things)) if (t.model === name && isNew(t)) delete doc.things[k]; return { rev: commit(user, w, doc, `删了 ${name}`) }; },
 
     history(user, id) { const w = get(user, id, true), old = revs(id).filter((r) => r !== w.rev).map((r) => { try { const { rev, at, who, note } = readRev(id, r); return { rev, at, who, note }; } catch { return null; } }).filter(Boolean); return [{ rev: w.rev, at: w.at, who: w.who, note: w.note, now: true }, ...old.reverse()]; },
     rollback(user, id, rev) { const w = get(user, id, true); let r; try { r = readRev(id, rev); } catch { throw new Oops(404, '没有这一版'); } return { rev: commit(user, w, r.doc, `退回第 ${r.rev} 版`) }; },

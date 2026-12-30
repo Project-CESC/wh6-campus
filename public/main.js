@@ -438,13 +438,14 @@ let codeBox = null;
 function needCode(why, then) {
   document.exitPointerLock?.(); keys.clear(); codeBox?.remove();
   const mk = (tag, p, ...kids) => { const n = Object.assign(document.createElement(tag), p); n.append(...kids); return n; };
-  const input = mk('input', { maxLength: 40, placeholder: '站长发给你的码', autocomplete: 'off', spellcheck: false }), err = mk('p', { className: 'err' }), ok = mk('button', { textContent: '好了' });
-  input.setAttribute('aria-label', '邀请码'); err.setAttribute('role', 'alert');
+  const admit = !!account.admit; if (admit) why = '起个名字,就能一起聊天、一起改'; // 站长开着“全部放行”,不用码
+  const input = mk('input', { maxLength: admit ? 12 : 40, placeholder: admit ? '比如 三班小王' : '站长发给你的码', autocomplete: 'off', spellcheck: false }), err = mk('p', { className: 'err' }), ok = mk('button', { textContent: '好了' });
+  input.setAttribute('aria-label', admit ? '名字' : '邀请码'); err.setAttribute('role', 'alert');
   const box = codeBox = mk('form', { id: 'needcode', className: 'hud' }, mk('b', { textContent: why }), input, err, mk('div', {}, ok, mk('button', { type: 'button', textContent: '先不填,接着逛', onclick: () => box.remove() })));
   box.onsubmit = async (e) => {
-    e.preventDefault(); if (ok.disabled) return; if (!input.value.trim()) { err.textContent = '先填码。'; return; }
+    e.preventDefault(); if (ok.disabled) return; if (!input.value.trim()) { err.textContent = admit ? '先起个名字。' : '先填码。'; return; }
     ok.disabled = true; err.textContent = '';
-    try { const { me: who } = await (await api('/api/login', { code: input.value.trim() })).json(); await become(who); box.remove(); then?.(); } catch (x) { err.textContent = x.message; input.select(); }
+    try { const { me: who } = await (await (admit ? api('/api/join', { name: input.value.trim() }) : api('/api/login', { code: input.value.trim() }))).json(); if (admit) try { localStorage.setItem('name', input.value.trim()); } catch {} await become(who); box.remove(); then?.(); } catch (x) { if (admit && x.status === 403) { account.admit = false; needCode(x.message, then); return; } err.textContent = x.message; input.select(); }
     ok.disabled = false;
   };
   $('#hud').append(box); input.focus();
@@ -499,7 +500,7 @@ function connect() {
         myId = m.id;
         clearOthers();
         for (const p of m.players) put(p.id, p.name, p.p, p.v);
-        if (visitor()) { const want = (account.want || '').trim(); if (want && account.name !== m.me.name && m.me.name !== want) say(/^访客\d+$/.test(m.me.name) ? `这个名字用不了,先叫你“${m.me.name}”` : `你叫“${m.me.name}”`); account.name = m.me.name; account.key = m.key; }
+        if (visitor()) { const want = (account.want || '').trim(); if (want && account.name !== m.me.name && m.me.name !== want) say(/^访客\d+$/.test(m.me.name) ? `这个名字用不了,先叫你“${m.me.name}”` : `你叫“${m.me.name}”`); account.name = m.me.name; account.key = m.key; account.admit = m.admit; }
         studio?.message(m); merge?.message(m); play?.online();
         resolve(m);
       } else if (m.t === 'denied') why = m.why;
@@ -510,6 +511,7 @@ function connect() {
       else if (m.t === 'chat') say(`${m.name}:${m.text}`);
       else if (m.t === 'world-gone') { say(m.text); arrive = null; if (here !== 'main') goWorld('main'); }
       else if (m.t === 'say') say(m.text);
+      else if (m.t === 'admit') { if (visitor()) account.admit = m.on; }
       else if (m.t === 'granted') api('/api/me').then((r) => r.json()).then(({ me: who }) => { if (!visitor()) return; codeBox?.remove(); return become(who).then(() => say('站长给你开了权限,可以批注和改场景了')); }).catch((e) => console.warn('授权没接上,刷新一下', e.message)); // 站长在成员页点了授权
       else if (play?.message(m)) { /* 玩法和平行世界的 */ }
       else { if (m.text) say(m.text); studio?.message(m); merge?.message(m); }
