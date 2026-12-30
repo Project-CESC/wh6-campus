@@ -357,7 +357,7 @@ function look(dx, dy, k) {
 }
 canvas.addEventListener('pointerdown', (e) => {
   if (!joined) return;
-  canvas.setPointerCapture(e.pointerId);
+  if (document.pointerLockElement !== canvas) try { canvas.setPointerCapture(e.pointerId); } catch {} // 鼠标锁进画面以后不许再捕获,会报错,后面的点击就全没了
   document.activeElement?.blur();
   pressed.set(e.pointerId, [e.clientX, e.clientY, performance.now()]);
   if (studio?.down(e) || (!studio?.active && smash?.down(e))) { pressed.delete(e.pointerId); return; }
