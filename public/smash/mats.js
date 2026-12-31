@@ -38,6 +38,6 @@ export async function createMats() {
   const made = {}, rest = () => new Promise((r) => setTimeout(r)); for (const k of Object.keys(RECIPE)) { made[k] = bake(RECIPE[k], { strength: k === 'rust' ? 1.2 : 2.6 }); await rest(); }
   const M = (name, t, o = {}, rep = 1.25) => { const maps = {}; for (const [k, v] of Object.entries(t)) { maps[k] = v; v.repeat.set(rep, rep); } const m = new THREE.MeshStandardMaterial({ ...maps, roughness: 1, metalness: 0, side: THREE.DoubleSide, shadowSide: THREE.BackSide, ...o }); m.name = `core_${name}`; return m; };
   const mats = { concrete: M('concrete', made.concrete), brick: M('brick', made.brick, {}, 1.5), soil: M('soil', made.soil, {}, 0.9), stone: M('stone', made.stone, {}, 1.4), wood: M('wood', made.wood, {}, 1.5), rebar: M('rebar', made.rust, { metalness: 0.45 }, 1), metal: new THREE.MeshStandardMaterial({ name: 'core_metal', color: 0x9a9da2, metalness: 0.95, roughness: 0.38, side: THREE.DoubleSide }) };
-  mats.crack = [11, 57, 203, 911].map((s) => Object.assign(new THREE.MeshStandardMaterial({ map: crack(s), transparent: true, depthWrite: false, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide }), { name: 'core_crack' }));
+  mats.crack = [11, 57, 203, 911].map((s) => Object.assign(new THREE.MeshStandardMaterial({ map: crack(s), transparent: true, depthWrite: false, forceSinglePass: true, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide }), { name: 'core_crack' }));
   return mats;
 }

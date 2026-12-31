@@ -16,7 +16,7 @@ vec3 cW,cWn;vec4 cV;float cWet=0.,cGloss=0.;
 export function createSkin({ scene, sky, hi }) {
   const done = new Map(), casts = [], shared = { ...sky.uniforms, cHist: { value: null }, cPV: { value: new THREE.Matrix4() }, cHas: { value: 0 } }; let t = 9;
   function dress(m) {
-    if (done.has(m) || !(m.isMeshStandardMaterial || m.isMeshLambertMaterial || m.isMeshPhongMaterial)) return; const name = m.name || '', kind = kindOf(name), old = { comp: Object.hasOwn(m, 'onBeforeCompile') ? m.onBeforeCompile : null, key: Object.hasOwn(m, 'customProgramCacheKey') ? m.customProgramCacheKey : null, set: {} }, keep = (k, v) => { old.set[k] = m[k]; m[k] = v; }; done.set(m, old);
+    if (done.has(m) || m.onBeforeCompile.film || !(m.isMeshStandardMaterial || m.isMeshLambertMaterial || m.isMeshPhongMaterial)) return; const name = m.name || '', kind = kindOf(name), old = { comp: Object.hasOwn(m, 'onBeforeCompile') ? m.onBeforeCompile : null, key: Object.hasOwn(m, 'customProgramCacheKey') ? m.customProgramCacheKey : null, set: {} }, keep = (k, v) => { old.set[k] = m[k]; m[k] = v; }; done.set(m, old);
     const std = m.isMeshStandardMaterial, comp0 = m.onBeforeCompile, key0 = m.customProgramCacheKey; const was = key0.call(m);
     if (/^(glass|sgglass)$|^b3_?glass/.test(name) && !m.transparent) { keep('transparent', true); keep('opacity', 0.42); keep('depthWrite', false); keep('metalness', 0.9); keep('roughness', 0.04); }
     if (hi && m.alphaTest > 0 && !m.transparent) keep('alphaToCoverage', true);
@@ -45,10 +45,10 @@ if(cGloss>.02&&cHas>.5){vec4 q=cMirror(cW,normalize(cR),fract(52.98*fract(dot(gl
       } else f = f.replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n{vec3 nn=normalize(transpose(mat3(viewMatrix))*normal);float v=cVis(cVol(cW+nn*.8),nn);\n#ifdef RE_IndirectDiffuse\nirradiance*=mix(.05,1.,v);\n#endif\n}');
       s.fragmentShader = f;
     };
-    m.customProgramCacheKey = () => `${was}|电影${kind}`; m.needsUpdate = true;
+    m.onBeforeCompile.film = true; m.customProgramCacheKey = () => `${was}|电影${kind}`; m.needsUpdate = true;
   }
-  function sweep() { scene.traverse((o) => { const m = o.material; if (!m) return; for (const x of Array.isArray(m) ? m : [m]) dress(x); if (o.isMesh && o.castShadow && !Array.isArray(m) && /glass/.test(m.name || '')) { o.castShadow = false; casts.push(o); } }); }
+  function sweep(root = scene) { root.traverse((o) => { const m = o.material; if (!m) return; for (const x of Array.isArray(m) ? m : [m]) dress(x); if (o.isMesh && o.castShadow && !Array.isArray(m) && /glass/.test(m.name || '')) { o.castShadow = false; casts.push(o); } }); }
   sweep();
-  return { shared, frame(dt) { if ((t += dt) > 0.7) { t = 0; sweep(); } }, history(tex) { shared.cHist.value = tex; shared.cHas.value = 0; }, last(m) { shared.cPV.value.copy(m); shared.cHas.value = 1; },
+  return { shared, dress: sweep, frame(dt) { if ((t += dt) > 0.7) { t = 0; sweep(); } }, history(tex) { shared.cHist.value = tex; shared.cHas.value = 0; }, last(m) { shared.cPV.value.copy(m); shared.cHas.value = 1; },
     close() { for (const [m, o] of done) { if (o.comp) m.onBeforeCompile = o.comp; else delete m.onBeforeCompile; if (o.key) m.customProgramCacheKey = o.key; else delete m.customProgramCacheKey; Object.assign(m, o.set); m.needsUpdate = true; } done.clear(); for (const o of casts) o.castShadow = true; } };
 }

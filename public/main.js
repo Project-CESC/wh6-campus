@@ -604,7 +604,7 @@ function frame(time) {
   gates.frame(dt);
   play.frame(dt);
   const fov = play.stage.fov ?? (camera.aspect < 1 ? 82 : 68); if (Math.abs(fov - camera.fov) > 0.05) { camera.fov += (fov - camera.fov) * Math.min(1, dt * 8); camera.updateProjectionMatrix(); }
-  smash?.frame(dt);
+  smash?.frame(dt); if (pack && !flow?.left && !studio?.active) pack.frame();
   if (cinema) cinema.render(dt); else renderer.render(scene, camera);
 
   frames++;
@@ -613,7 +613,7 @@ function frame(time) {
     fps = frames / fpsAcc;
     frames = fpsAcc = 0;
     // 帧率不够时逐步降分辨率
-    if (fps < 28 && pixelRatio > 0.75 && !document.hidden) {
+    if (fps < 28 && pixelRatio > 0.75 && !document.hidden && !cinema) { // 电影画面自己会按显卡的余力调
       pixelRatio = Math.max(0.75, pixelRatio - 0.25);
       renderer.setPixelRatio(pixelRatio);
     }
@@ -700,17 +700,18 @@ export async function enter({ account: who, world: id = 'main', at, preview: pid
   if (flow) flow.shape.then(desk); else desk(); // 改场景要照着完整的形状来,所以等形状都到齐
   if (hello) merge?.message(hello);
   renderer.setAnimationLoop(frame);
-  window.__campus = { me, renderer, scene, get studio() { return studio; }, get flow() { return flow; }, nav, play, gates, merge, goWorld, get smash() { return smash; }, get cinema() { return cinema; }, get here() { return here; } };
+  window.__campus = { me, renderer, scene, get studio() { return studio; }, get flow() { return flow; }, nav, play, gates, merge, goWorld, get smash() { return smash; }, get cinema() { return cinema; }, get pack() { return pack; }, get here() { return here; } };
 }
 // 世界的 look 里写了 smash(能拆楼)、cinema(电影画面)才加载的两样大东西
-let smash = null, cinema = null, wanted = '';
+let smash = null, cinema = null, pack = null, wanted = '';
 async function look2(l) {
-  const key = `${here}|${!!l.smash}|${!!l.cinema}`; if (!l.smash) { smash?.close(); smash = null; } if (!l.cinema) { cinema?.close(); cinema = null; } wanted = key; if (!l.smash && !l.cinema) return;
+  const key = `${here}|${!!l.smash}|${!!l.cinema}`; if (!l.smash) { smash?.close(); smash = null; } if (!l.cinema) { cinema?.close(); cinema = null; } pack?.close(); pack = null; wanted = key; if (!l.smash && !l.cinema) return;
   try {
     if (flow) await flow.shape; for (let i = 0; i < 400 && play.stage.busy.size; i++) await new Promise((r) => setTimeout(r, 50)); // 形状都到齐了才好动
     const stale = () => wanted !== key;
     if (l.cinema && !cinema) { const { createCinema } = await import('/cinema/cinema.js'); if (stale()) return; const c = await createCinema({ renderer, scene, camera, lights, world, me, hi, windTime, materials, look: () => play.stage.merged() }); if (stale() || cinema) return c.close(); cinema = c; const g = renderer.getContext(), e = g.getExtension('WEBGL_debug_renderer_info'), n = e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : ''; if (/Intel|UHD|Iris|Radeon\(TM\) Graphics/i.test(n) && !/Arc/i.test(n)) say('现在用的是集成显卡,这个世界会卡。有独显的话:Windows 设置→系统→屏幕→显示卡,把浏览器设成“高性能”再重开'); }
-    if (l.smash && !smash) { say('正在给你递大锤……'); const { createSmash } = await import('/smash/smash.js'); if (stale()) return; const s = await createSmash({ scene, camera, renderer, me, nav, lights, world, wsSend, room: here, touch, say, onChange: (...a) => cinema?.changed(...a) }); if (stale() || smash) return s.close(); smash = s; cinema?.adopt(s); say(touch ? '锤子到手。按住“砸”试试' : '锤子到手。点一下画面,左键开砸'); }
+    if (l.smash && !smash) { say('正在给你递大锤……'); const { createSmash } = await import('/smash/smash.js'); if (stale()) return; const s = await createSmash({ scene, camera, renderer, me, nav, lights, world, wsSend, room: here, touch, say, onChange: (...a) => cinema?.changed(...a), onTouch: (o) => pack?.touch(o), onFree: () => pack?.free(), warm: cinema?.warm }); if (stale() || smash) return s.close(); smash = s; cinema?.adopt(s); say(touch ? '锤子到手。按住“砸”试试' : '锤子到手。点一下画面,左键开砸'); }
+    const { createPack } = await import('/cinema/pack.js'); if (!stale() && !pack) { pack = createPack({ scene }); for (const s of smash?.soup.sources || []) if (s.gone || s.mesh.geometry !== s.geo) pack.touch(s.mesh); }
   } catch (e) { console.error(e); say(`没加载起来:${e.message}`); }
 }
 // 玩法给自己戴的东西,挂在自己的小人身上(第三人称才看得见)

@@ -39,14 +39,14 @@ gl_FragColor=vec4(vis,sh,0.,1.);}`, { ...U });
   // ---- 体积光:沿着视线一步步走,看太阳照不照得到。r 太阳光柱,g 天光雾
   const volM = pass(`${VIEW}${SHADOW}varying vec2 vUv;uniform mat4 uCam;uniform vec3 uSunW;uniform float uTime,cOn;uniform highp sampler3D cSky;uniform vec3 cO,cS;
 void main(){float d=raw(vUv);vec3 p=vpos(vUv,min(d,.99999)),o=uCam[3].xyz,dir=(uCam*vec4(p,0.)).xyz;float len=length(dir);dir/=len;float L=min(len,95.),j=tile(gl_FragCoord.xy),sum=0.,T=1.;const int N=${hi ? 26 : 14};float prev=0.;
-for(int i=0;i<N;i++){float q=(float(i)+j)/float(N),t=L*q*q,ds=t-prev;prev=t;vec3 w=o+dir*t;vec3 su=(w-cO)/cS;float in1=cOn>.5&&all(greaterThan(su,vec3(0.)))&&all(lessThan(su,vec3(1.)))?1.-smoothstep(.12,.5,texture(cSky,su.xzy).a):0.;float den=mix(.0008+.0017*exp(-max(w.y,0.)*.16),.021,in1)*(.8+.4*sin(w.x*.21+uTime*.13)*sin(w.z*.17-uTime*.09));sum+=T*sunAt(w)*den*ds;T*=exp(-den*ds);}
-float c=dot(dir,uSunW),g=.68,ph=(1.-g*g)/pow(1.+g*g-2.*g*c,1.5)*.55+.35;gl_FragColor=vec4(sum*ph,(1.-T)*.25+(1.-exp(-max(0.,min(len,900.)-60.)*.0011))*.36,0.,1.);}`, { ...U, cSky: sky.uniforms.cSky, cO: sky.uniforms.cO, cOn: sky.uniforms.cOn, cS: { value: new THREE.Vector3(sky.size[0], sky.size[1], sky.size[0]) } });
+for(int i=0;i<N;i++){float q=(float(i)+j)/float(N),t=L*q*q,ds=t-prev;prev=t;vec3 w=o+dir*t;vec3 su=(w-cO)/cS;float in1=cOn>.5&&all(greaterThan(su,vec3(0.)))&&all(lessThan(su,vec3(1.)))?1.-smoothstep(.12,.5,texture(cSky,su.xzy).a):0.;float den=mix(.0004+.0007*exp(-max(w.y,0.)*.16),.0065,in1)*(.85+.3*sin(w.x*.21+uTime*.13)*sin(w.z*.17-uTime*.09));sum+=T*sunAt(w)*den*ds;T*=exp(-den*ds);}
+float c=dot(dir,uSunW),g=.55,ph=min((1.-g*g)/pow(1.+g*g-2.*g*c,1.5),3.)*.5+.4;gl_FragColor=vec4(sum*ph,(1.-T)*.25+(1.-exp(-max(0.,min(len,900.)-60.)*.0009))*.3,0.,1.);}`, { ...U, cSky: sky.uniforms.cSky, cO: sky.uniforms.cO, cOn: sky.uniforms.cOn, cS: { value: new THREE.Vector3(sky.size[0], sky.size[1], sky.size[0]) } });
   const blurM = pass(`${VIEW}varying vec2 vUv;uniform sampler2D tMap;uniform vec2 uStep;void main(){float z=vpos(vUv).z;vec4 s=vec4(0.);float w=0.;for(int y=0;y<4;y++)for(int x=0;x<4;x++){vec2 u=vUv+(vec2(float(x),float(y))-1.5)*uStep;float q=exp(-abs(vpos(u).z-z)*18./max(1.,-z*.12));s+=texture2D(tMap,u)*q;w+=q;}gl_FragColor=s/max(w,1e-4);}`, { ...U, tMap: { value: null }, uStep: { value: new THREE.Vector2() } });
 
   const mixM = pass(`${VIEW}${SHADOW}varying vec2 vUv;uniform sampler2D tColor,tAo,tVol;uniform mat4 uCam;uniform vec3 uSunC,uFog;
 void main(){vec3 c=texture2D(tColor,vUv).rgb;float d=raw(vUv);if(any(isnan(c))||any(isinf(c)))c=vec3(0.);c=min(c,vec3(60.));vec4 a=texture2D(tAo,vUv),v=texture2D(tVol,vUv);
 if(d<1.){vec3 w=(uCam*vec4(vpos(vUv,d),1.)).xyz;float lit=sunAt(w);float ao=mix(a.r,mix(a.r,1.,.55),lit);vec3 al=clamp(c*.8,0.,.8);vec3 mb=max(vec3(ao),((ao*(2.0404*al-.3324)+(-4.7951*al+.6417))*ao+(2.7552*al+.6903))*ao);c*=mix(mb,vec3(ao),.35);c*=1.-a.g*lit*.55;c=mix(c,uFog,v.g*.55);}else c=mix(c,uFog,v.g*.12);
-c+=uSunC*v.r*.85;gl_FragColor=vec4(c,1.);}`, { ...U, tColor: { value: null }, tAo: { value: null }, tVol: { value: null }, uFog: { value: new THREE.Color(0.62, 0.72, 0.86) } });
+c+=uSunC*v.r*.6;gl_FragColor=vec4(c,1.);}`, { ...U, tColor: { value: null }, tAo: { value: null }, tVol: { value: null }, uFog: { value: new THREE.Color(0.62, 0.72, 0.86) } });
   // 上一帧的颜色和深度,给水面和水磨石照影子用
   const histM = pass(`${VIEW}varying vec2 vUv;uniform sampler2D tColor;void main(){float d=raw(vUv);gl_FragColor=vec4(min(texture2D(tColor,vUv).rgb,vec3(20.)),d>=1.?4000.:-vpos(vUv,d).z);}`, { ...U, tColor: { value: null } });
 
@@ -64,14 +64,21 @@ c=agxo(c);c=mix(c*12.92,1.055*pow(max(c,vec3(.0031308)),vec3(1./2.4))-.055,step(
 
   let W = 0, H = 0, T = null; const exps = [target(1, 1, { magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter }), target(1, 1, { magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter })], size = new THREE.Vector2(); let ei = 0;
   const dump = () => { if (T) for (const t of [T.main, T.mix, T.ao, T.ao2, T.vol, T.vol2, T.hist, ...T.mips]) { t.depthTexture?.dispose(); t.dispose(); } T = null; };
+  // 内部分辨率按显卡的余力走:量每一帧显卡真花了多久,吃紧就降一档,宽裕再升。最后一步放大到屏幕、补锐度
+  const gl = renderer.getContext(), clock = gl.getExtension('EXT_disjoint_timer_query_webgl2'), asks = [], STEPS = [1, 0.88, 0.77, 0.67, 0.58]; let step = 0, gpu = 0, seen = 0, bad = 0, good = 0, since = 0, slow = 0; const burnt = STEPS.map(() => 0);
+  function tune(dt) {
+    since += dt; slow += (dt * 1000 - slow) * 0.06; while (asks.length && gl.getQueryParameter(asks[0], gl.QUERY_RESULT_AVAILABLE)) { const q = asks.shift(); if (!gl.getParameter(clock.GPU_DISJOINT_EXT)) { const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6; gpu += (ms - gpu) * (seen++ < 5 ? 0.5 : 0.08); } gl.deleteQuery(q); }
+    if (since < 1.2 || document.hidden) return; const ms = clock ? gpu : slow; if (slow > 19 && ms > 15) { bad += dt; good = 0; } else if (slow < 17.8 && ms < 15.5) { good += dt; bad = 0; } else bad = good = 0; // 轻载时显卡会自己降频,光看它慢不算,真掉帧了才降
+    if (bad > 0.6 && step < STEPS.length - 1) { burnt[step] = performance.now(); step += ms > 24 && step < STEPS.length - 2 ? 2 : 1; } else if (good > 3 && step > 0 && performance.now() - burnt[step - 1] > 45000) step--; else return; bad = good = since = seen = 0;
+  }
   function resize() {
-    renderer.getDrawingBufferSize(size); if (size.x === W && size.y === H) return; W = size.x; H = size.y; dump(); const depth = new THREE.DepthTexture(W, H, THREE.UnsignedIntType), k = hi ? 0.5 : 0.4, w = W * k, h = H * k, mips = []; depth.minFilter = depth.magFilter = THREE.NearestFilter; for (let i = 1; i <= 6; i++) mips.push(target(W / 2 ** i, H / 2 ** i));
+    renderer.getDrawingBufferSize(size); const f = STEPS[step] * Math.min(1, Math.sqrt(3.2e6 / (size.x * size.y))); size.set(Math.round(size.x * f), Math.round(size.y * f)); if (size.x === W && size.y === H) return; W = size.x; H = size.y; dump(); const depth = new THREE.DepthTexture(W, H, THREE.UnsignedIntType), k = hi ? 0.5 : 0.4, w = W * k, h = H * k, mips = []; depth.minFilter = depth.magFilter = THREE.NearestFilter; for (let i = 1; i <= 6; i++) mips.push(target(W / 2 ** i, H / 2 ** i));
     T = { main: target(W, H, { depthBuffer: true, depthTexture: depth, samples: hi ? 4 : 0 }), mix: target(W, H), ao: target(w, h), ao2: target(w, h), vol: target(w, h), vol2: target(w, h), hist: target(w, h), mips }; U.tDepth.value = depth; U.uSize.value.set(T.ao.width, T.ao.height); blurM.uniforms.uStep.value.set(1 / T.ao.width, 1 / T.ao.height); outM.uniforms.uE.value.set(1 / W, 1 / H); skin.history(T.hist.texture);
   }
 
   let smash = null; const pv = new THREE.Matrix4();
   function render(dt) {
-    resize(); U.uTime.value += dt; const old = { tm: renderer.toneMapping, auto: renderer.autoClear }, S = lights.sun, dust = smash?.fx?.dust;
+    tune(dt); resize(); const ask = clock && asks.length < 6 ? gl.createQuery() : null; if (ask) gl.beginQuery(clock.TIME_ELAPSED_EXT, ask); U.uTime.value += dt; const old = { tm: renderer.toneMapping, auto: renderer.autoClear }, S = lights.sun, dust = smash?.fx?.dust;
     skin.frame(dt); sky.frame(dt); U.uSunC.value.copy(S.color).multiplyScalar(S.intensity * (S.visible ? 1 : 0)); U.uSunV.value.copy(lights.dir).transformDirection(camera.matrixWorldInverse);
     renderer.toneMapping = THREE.NoToneMapping; const show = dust?.visible; if (dust) dust.visible = false;
     renderer.setRenderTarget(T.main); renderer.render(scene, camera); if (dust) dust.visible = show;
@@ -85,9 +92,11 @@ c=agxo(c);c=mix(c*12.92,1.055*pow(max(c,vec3(.0031308)),vec3(1./2.4))-.055,step(
     downM.uniforms.uFirst.value = 1; let from = src; for (const m of T.mips) { downM.uniforms.tMap.value = from.texture; downM.uniforms.uE.value.set(1 / from.width, 1 / from.height); draw(downM, m); downM.uniforms.uFirst.value = 0; from = m; }
     expM.uniforms.tMap.value = T.mips[4].texture; expM.uniforms.tOld.value = exps[ei].texture; expM.uniforms.uDt.value = Math.min(dt, 0.1); ei = 1 - ei; draw(expM, exps[ei]);
     for (let i = T.mips.length - 1; i > 0; i--) { upM.uniforms.tMap.value = T.mips[i].texture; upM.uniforms.uE.value.set(1 / T.mips[i].width, 1 / T.mips[i].height); upM.uniforms.uK.value = 0.62; draw(upM, T.mips[i - 1]); }
-    outM.uniforms.tColor.value = src.texture; outM.uniforms.tBloom.value = T.mips[0].texture; outM.uniforms.tExp.value = exps[ei].texture; outM.uniforms.uEv.value = look()?.exposure || 1; draw(outM, null);
+    outM.uniforms.tColor.value = src.texture; outM.uniforms.tBloom.value = T.mips[0].texture; outM.uniforms.tExp.value = exps[ei].texture; outM.uniforms.uEv.value = look()?.exposure || 1; draw(outM, null); if (ask) { gl.endQuery(clock.TIME_ELAPSED_EXT); asks.push(ask); }
     renderer.toneMapping = old.tm; renderer.autoClear = old.auto;
   }
-  return { render, sky, skin, changed() { sky.stale(); }, adopt(s) { smash = s; }, get targets() { return T; },
+  return { render, sky, skin, changed() { sky.stale(); },
+    /** 提前编好这些东西在电影画面里要用的着色器,用到的时候才不卡 */
+    async warm(group) { resize(); skin.dress(group); const tm = renderer.toneMapping, rt = renderer.getRenderTarget(); renderer.toneMapping = THREE.NoToneMapping; renderer.setRenderTarget(T.main); const p = renderer.compileAsync(group, camera, scene); renderer.toneMapping = tm; renderer.setRenderTarget(rt); await p; }, adopt(s) { smash = s; resize(); s.fx.soft(U.tDepth.value, W, H, camera); this.warm(s.fx.group).catch(() => {}); }, get targets() { return T; }, get info() { return { size: [W, H], step: STEPS[step], gpu: +gpu.toFixed(1), clock: !!clock }; },
     close() { skin.close(); sky.close(); dump(); for (const e of exps) e.dispose(); for (const m of [aoM, volM, blurM, mixM, histM, downM, upM, expM, outM]) m.dispose(); geo.dispose(); smash?.fx?.soft(null, 1, 1); W = 0; } };
 }

@@ -17,7 +17,7 @@ export function createPlay(ctx) {
   const stage = createStage({ ...ctx, fileUrl: (p) => (current ? urlOf(current)(p) : files.get(p) || null) });
   const audio = createAudio({ fileUrl: (p) => (current ? urlOf(current)(p) : null) });
   const layers = [], mods = [];
-  let info = null, wasm = null, objects = null, ray = new THREE.Raycaster(), panelOpen = false;
+  let info = null, wasm = null, objects = null, ray = new THREE.Raycaster(), panelOpen = false; ray.layers.enable(5); // 5:合并绘制时藏起来的原件,照样点得到
   const wake = {};
 
   // ------------------------------------------------------------ 摆东西

@@ -302,7 +302,7 @@ export function createStudio({ renderer, scene, camera, me, say, api, account, t
   }
 
   // ------------------------------------------------------------ 点选
-  const ray = new THREE.Raycaster();
+  const ray = new THREE.Raycaster(); ray.layers.enable(5);
   const ndc = new THREE.Vector2();
   function aim(x, y) {
     const r = renderer.domElement.getBoundingClientRect();

@@ -5,6 +5,9 @@ import * as THREE from 'three';
 import { createSoup } from '../public/smash/soup.js';
 import { createCollapse } from '../public/smash/collapse.js';
 import { vetOps } from '../server/build.js';
+import * as RAPIER from '@dimforge/rapier3d-simd-compat';
+import { createBodies } from '../public/smash/bodies.js';
+import { shatter, bend, members, snap, ray, rng } from '../public/smash/cut.js';
 
 const mat = new THREE.MeshStandardMaterial({ name: 'white' }), core = new THREE.MeshStandardMaterial({ name: 'core_concrete' });
 function pavilion() { // 八根柱子顶着一块板
@@ -28,3 +31,24 @@ test('拿走一整件再复原', () => {
   const { soup, scene } = pavilion(); soup.take(soup.sources[0]); assert.equal(soup.sources[0].mesh.visible, false); soup.restore(); assert.equal(soup.sources[0].mesh.visible, true); assert.ok(!soup.sources[0].gone); assert.ok(scene.children.length);
 });
 test('点是地图坐标的形状不用写 at', () => { const { ok, odd } = vetOps([{ op: 'add', shape: 'path', points: [[0, 0, 1], [2, 0, 1]], radius: 0.03 }, { op: 'add', shape: 'box', size: [1, 1, 1] }], 't'); assert.equal(ok.length, 1); assert.deepEqual(ok[0].at, [0, 0, 0]); assert.match(odd[0], /缺 at/); });
+
+test('一件摆很多份的东西:砸掉几个面,剩下的只留一份,复原后还是原样', () => {
+  const scene = new THREE.Scene(), im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, 2); im.setMatrixAt(0, new THREE.Matrix4()); im.setMatrixAt(1, new THREE.Matrix4().makeTranslation(3, 0, 0)); scene.add(im); const soup = createSoup({ scene, kindOf: () => 'metal', skipObject: () => false });
+  for (const t of soup.open(soup.sources[0]).slice(0, 5)) soup.kill(t); soup.flush(); assert.equal(soup.count, 7); soup.restore(); const m = new THREE.Matrix4(); im.getMatrixAt(0, m); assert.equal(m.elements[0], 1); assert.equal(soup.gather([-1, -1, -1, 1, 1, 1]).length, 12);
+});
+const boxTris = (x, y, z, w, h, d, kind = 'stone') => { const g = new THREE.BoxGeometry(w, h, d).translate(x, y, z).toNonIndexed(), p = g.attributes.position, n = g.attributes.normal; return Array.from({ length: p.count / 3 }, (_, i) => ({ m: mat, kind, v: [0, 1, 2].map((k) => { const q = i * 3 + k; return [p.getX(q), p.getY(q), p.getZ(q), n.getX(q), n.getY(q), n.getZ(q), 0, 0]; }) })); };
+test('墙砸个坑:剩下的面加断面是封口的,看不穿', () => {
+  const tris = [...boxTris(0, 0, 0, 4, 4, 0.5), ...boxTris(0, 0.5, 0.3, 4, 0.4, 0.1)]; // 墙上还贴着一条饰带
+  for (let seed = 1; seed < 9; seed++) { const s = shatter(tris, [0.1, 0.35, 0.35], [0, 0, 1], 0.6, 0.3 + seed * 0.05, rng(seed), () => core), all = [...tris.filter((t) => !s.dead.includes(t)), ...s.keep, ...s.core]; let bad = 0, n = 0;
+    for (let x = -1; x <= 1.2; x += 0.0713) for (let y = -0.8; y <= 1.4; y += 0.0717) { const h = ray([x, y, 3], [0, 0, -1], all, 9); n++; if (h && !h.faces && h.tri.kind === 'stone') bad++; } assert.equal(bad, 0, `种子 ${seed}:${n} 条视线里有 ${bad} 条看到了墙里面`); }
+});
+test('铁杆弯了还是那么粗,敲断是干脆的两截', () => {
+  const bar = boxTris(0, 0, 0, 3, 0.04, 0.04, 'metal'), out = bend(bar, [0.2, 0, 0], [0, 0, -1], 0.35, 1.2, 0.09), [m] = members(out); assert.equal(members(out).length, 1, '没裂开'); assert.ok(m.bar && m.rad < 0.032, `粗细 ${m.rad}`); assert.ok(Math.min(...out.flatMap((t) => t.v.map((p) => p[2]))) < -0.25, '真弯了');
+  const edges = new Map(); for (const t of out) for (let i = 0; i < 3; i++) { const k = [t.v[i], t.v[(i + 1) % 3]].map((p) => p.slice(0, 3).map((v) => Math.round(v * 1e4)).join()).sort().join('|'); edges.set(k, (edges.get(k) || 0) + 1); } assert.equal([...edges.values()].filter((v) => v !== 2).length, 0, '每条边都有两个面接着,没有缝');
+  const c = snap(m, [0.2, 0, -0.3], 0.12, () => core); assert.ok(c.bit.length); assert.equal(members(c.keep.map((t) => ({ ...t }))).length, 2);
+});
+test('碎块真的会掉到地上,树会绕着树桩倒下去', async () => {
+  const RA = RAPIER.default?.World ? RAPIER.default : RAPIER; await RA.init(); const scene = new THREE.Scene(), g = new THREE.Mesh(new THREE.BoxGeometry(40, 1, 40), mat); g.position.y = -0.5; scene.add(g); const soup = createSoup({ scene, kindOf: () => 'ground', skipObject: (o) => o.name === 'rubble' }), B = createBodies(RA, { scene, soup }), me = { x: 15, h: 0, y: 15 };
+  const o = B.spawn({ tris: boxTris(0, 3, 0, 0.5, 0.4, 0.3), vel: [0, 0, 0] }), voxels = Array.from({ length: 20 }, (_, i) => [10, i + 5, 10]), t = B.spawn({ tris: boxTris(2, 3, 2, 0.3, 4, 0.3), voxels, size: 0.2, fixed: true, tree: true, hinge: { at: [2, 1, 2], dir: [1, 0, 0] } });
+  for (let i = 0; i < 400; i++) B.frame(1 / 60, me); assert.ok(Math.abs(o.body.translation().y - 0.17) < 0.15, `碎块停在 ${o.body.translation().y}`); assert.ok(!t.hinge && t.body.translation().y < 1.6 && t.body.translation().x > 3, '树倒了'); B.leave(t); B.close();
+});
