@@ -100,7 +100,7 @@ export async function createSmash({ scene, camera, renderer, me, nav, lights, wo
     if (!n) return; soup.flush(); lights.dirty(); for (const b of boxes) { if (b.stay) bodies.changed(b); for (let x = Math.floor(b[0] / 2); x <= Math.floor(b[3] / 2); x++) for (let y = Math.floor(-b[5] / 2); y <= Math.floor(-b[2] / 2); y++) todo.add(`${x},${y}`); onChange(b, []); }
   }
 
-  let noLock = false; const cant = () => { noLock = true; }; document.addEventListener('pointerlockerror', cant); // 锁不住鼠标的环境,直接点也能砸
+  let fails = 0; const cant = () => { fails++; }, can = () => { if (document.pointerLockElement) fails = 0; }; document.addEventListener('pointerlockerror', cant); document.addEventListener('pointerlockchange', can); // 连着三次都锁不住鼠标,才当这台机器锁不了,直接点也能砸
   function press() { if (hammer.act === 'swing' || down) return; sound.wake(); down = hammer.raise(); hold = 0; }
   function lift() { if (!down) return; down = false; const c = hammer.charge, power = 0.3 + 0.7 * c; sound.play('whoosh', { vol: 0.14 + c * 0.2, rate: 1.2 - c * 0.35, inside: 0 }); hammer.swing(() => strike(power)); }
   function reset(quiet) { later.length = 0; falling.clear(); todo.clear(); bed.clear(); load.clear(); bodies.room(0); bodies.clear(); soup.restore(); tiles.clear(); wreck.clear(); fx.clear(); stat = { n: 0, t: 0 }; lights.dirty(); onChange(null, []); me.z = nav.surface(me.x, me.y, Math.max(0, me.h)).z; if (!quiet) say('全部复原了'); }
@@ -109,7 +109,7 @@ export async function createSmash({ scene, camera, renderer, me, nav, lights, wo
   const api = {
     load, bring, falling, soup, bodies, wreck, fx, hammer, tiles, mats, aim, apply, reset, strike,
     get slow() { return slow; },
-    down(e) { if (e.pointerType === 'touch') return false; if (e.button !== 0) return false; if (document.pointerLockElement || noLock) { press(); return true; } return false; },
+    down(e) { if (e.pointerType === 'touch') return false; if (e.button !== 0) return false; if (document.pointerLockElement || fails > 2) { press(); return true; } return false; },
     up() { if (!down || touch) return false; lift(); return true; },
     key(e) { if (e.repeat) return false; if (e.code === 'KeyQ') { slow = !slow; return true; } if (e.code === 'KeyR') { reset(); wsSend({ t: 'room', m: line, k: 'reset', d: 1 }); return true; } return false; },
     message(m) { if (m.m !== line) return false; if (m.t === 'room') { if (m.k === 'hit' && m.d && [m.d.P, m.d.N, m.d.dir].every((v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite)) && Number.isFinite(m.d.power)) apply({ ...m.d, power: Math.min(1.5, Math.max(0, m.d.power)), seed: m.d.seed | 0, kind: String(m.d.kind), name: String(m.d.name) }, false); else if (m.k === 'reset') { reset(true); say('有人把楼复原了'); } } return true; },
@@ -130,7 +130,7 @@ export async function createSmash({ scene, camera, renderer, me, nav, lights, wo
       hammer.frame(real, me, stop > 0); ring.style.setProperty('--c', down ? hammer.charge : 0); ring.classList.toggle('on', down);
       if (stat.t > 0) { stat.t -= real; info.textContent = `砸下来 ${stat.n} 块${stat.use > 1 / load.SPARE + 0.02 ? ` · 最吃力的柱子已经扛到极限的 ${Math.min(99, Math.round(stat.use * 100))}%` : ''}`; info.style.opacity = Math.min(1, stat.t); } ui.classList.toggle('slow', slow); if (big) big.style.setProperty('--c', down ? hammer.charge : 0);
     },
-    close() { document.removeEventListener('pointerlockerror', cant); clearInterval(prep); reset(true); wsSend({ t: 'mod-out', m: line }); me.canJump = jumpWas; soup.close(); bodies.close(); fx.close(); hammer.close(); sound.close(); ui.remove(); },
+    close() { document.removeEventListener('pointerlockerror', cant); document.removeEventListener('pointerlockchange', can); clearInterval(prep); reset(true); wsSend({ t: 'mod-out', m: line }); me.canJump = jumpWas; soup.close(); bodies.close(); fx.close(); hammer.close(); sound.close(); ui.remove(); },
   };
   return api;
 }

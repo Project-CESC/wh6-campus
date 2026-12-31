@@ -338,6 +338,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyN') { if (here === 'main') openStudio(); else play.toggle(); return; }
   if (studio?.key(e)) return;
   if (e.code === 'KeyE' && !e.repeat && gates.use()) return;
+  if (fresh && /^(Key[WASD]|Arrow\w+|Space)$/.test(e.code)) hold();
   if (smash?.key(e)) return;
   if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) jump(); }
   play.key(e, true);
@@ -349,6 +350,12 @@ addEventListener('blur', () => keys.clear());
 
 const canvas = renderer.domElement;
 let lookId = null, moveId = null, last = null, origin = null;
+// 鼠标锁进画面,视角才跟着转。浏览器只准在按键或点击的当下锁,所以刚进来时先试一次,不成就等第一次按方向键或点画面。
+// 自己按 Esc 放出来的不会被方向键抢回去,点一下画面再锁
+let fresh = false;
+const hold = () => { if (!touch && joined && document.pointerLockElement !== canvas && !studio?.active && !play?.asking) canvas.requestPointerLock?.()?.catch?.(() => {}); };
+const arrived = () => { if (touch) return; fresh = true; hold(); };
+document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement === canvas) fresh = false; });
 const stick = { x: 0, y: 0 };
 const pressed = new Map(); // 按下的位置和时间,用来区分点一下和拖动
 function look(dx, dy, k) {
@@ -360,6 +367,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (document.pointerLockElement !== canvas) try { canvas.setPointerCapture(e.pointerId); } catch {} // 鼠标锁进画面以后不许再捕获,会报错,后面的点击就全没了
   document.activeElement?.blur();
   pressed.set(e.pointerId, [e.clientX, e.clientY, performance.now()]);
+  if (e.pointerType === 'mouse' && e.button === 0) hold();
   if (studio?.down(e) || (!studio?.active && smash?.down(e))) { pressed.delete(e.pointerId); return; }
   if (e.pointerType === 'touch' && e.clientX < innerWidth * 0.45 && moveId === null) {
     moveId = e.pointerId;
@@ -368,7 +376,6 @@ canvas.addEventListener('pointerdown', (e) => {
   } else if (lookId === null) {
     lookId = e.pointerId;
     last = [e.clientX, e.clientY];
-    if (e.pointerType === 'mouse' && !document.pointerLockElement && !studio?.active) canvas.requestPointerLock?.()?.catch?.(() => {});
   }
 });
 canvas.addEventListener('pointermove', (e) => {
@@ -666,7 +673,7 @@ async function goWorld(id, { at, title } = {}) {
     here = id;
     if (to) { [me.x, me.y] = to; if (to[2] !== undefined) me.yaw = to[2]; me.z = nav.ground(me.x, me.y); me.h = me.z; me.air = 0; me.vz = 0; me.slide = null; }
     const settled = new Promise((r) => { arrive = r; setTimeout(r, ws?.readyState === 1 ? 4000 : 0); }); wsSend({ t: 'go', world: id, x: +me.x.toFixed(2), y: +me.y.toFixed(2) }); await settled; arrive = null;
-    await play.open(id, data); gates.set(data.gates || []); mood(data);
+    await play.open(id, data); gates.set(data.gates || []); mood(data); arrived();
   } catch (e) { say(e.message); }
   going = null; veil.hidden = true;
 }
@@ -699,7 +706,7 @@ export async function enter({ account: who, world: id = 'main', at, preview: pid
   const desk = () => { studio = createStudio({ renderer, scene, camera, me, say, api, account, templates, preview, banner: $('#banner'), button: $('#btnStudio') }); if (hello) studio.message(hello); };
   if (flow) flow.shape.then(desk); else desk(); // 改场景要照着完整的形状来,所以等形状都到齐
   if (hello) merge?.message(hello);
-  renderer.setAnimationLoop(frame);
+  renderer.setAnimationLoop(frame); arrived();
   window.__campus = { me, renderer, scene, get studio() { return studio; }, get flow() { return flow; }, nav, play, gates, merge, goWorld, get smash() { return smash; }, get cinema() { return cinema; }, get pack() { return pack; }, get here() { return here; } };
 }
 // 世界的 look 里写了 smash(能拆楼)、cinema(电影画面)才加载的两样大东西
