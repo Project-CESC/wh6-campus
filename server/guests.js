@@ -19,6 +19,8 @@ export function openGuests(dataDir, users) {
   if (!data.old) { data.old = fromLog(path.join(dataDir, 'log')); save(); }
   const byToken = (t) => { const h = t && hash(t); return h ? data.list.find((g) => g.hash === h) : null; };
   const member = (g) => { const u = g?.user && users.byId(g.user); return u && users.mark(u.id) === g.mark ? u : null; };
+  // 点过“退出”的浏览器:钥匙留着,只是不自动登录。再填原来的名字就还是原来那个人,填别的名字算换了个人
+  const same = (g, name) => { const u = member(g), k = nameKey(name); return u && k && [u.name, u.show, g.name, g.said].some((n) => n && nameKey(n) === k) ? u : null; };
   const opened = () => { const o = data.open; if (o && (Date.now() > o.until || o.n >= MOST)) { data.open = null; save(); } return data.open || null; };
   const bind = (g, made) => { g.user = made.user.id; g.mark = users.mark(made.user.id); };
   // 全部放行开着的时候,起了名字的访客直接变成成员。重名就在后面加个数
@@ -34,9 +36,11 @@ export function openGuests(dataDir, users) {
     auto, nameless,
     // 放行期间在门口起个名字就算成员。没有钥匙的先发一把
     join(req, name, secure) {
+      const old = byToken(tokenOf(req)), mine = member(old) && (!old.out || same(old, name));
+      if (mine) { if (old.out) { delete old.out; save(); } return { user: member(old), set: [] }; }
       if (!opened()) throw new Oops(403, '放行刚刚关上了,要邀请码才行');
-      let t = tokenOf(req), set = []; if (!t) { t = crypto.randomBytes(32).toString('base64url'); set = [cookie(t, 365 * 86400, secure)]; }
-      const was = member(byToken(t)); if (was) return { user: was, set }; const g = this.came(t, name), u = auto(g); if (!u) throw new Oops(403, '这次放行的名额满了,跟站长说一声'); return { user: u, set, fresh: true };
+      let t = old?.out ? null : tokenOf(req), set = []; if (!t) { t = crypto.randomBytes(32).toString('base64url'); set = [cookie(t, 365 * 86400, secure)]; }
+      const g = this.came(t, name, name), u = auto(g); if (!u) throw new Oops(403, '这次放行的名额满了,跟站长说一声'); return { user: u, set, fresh: true };
     },
     opening: () => { const o = opened(); return o && { until: nowText(new Date(o.until)), role: o.role, n: o.n, max: MOST }; },
     // 开:来过的(认得出浏览器的)当场全收进来,返回收了谁
@@ -49,17 +53,17 @@ export function openGuests(dataDir, users) {
     shut() { data.open = null; save(); },
     // 联机握手时调:没有钥匙就发一把
     greet(req, headers, secure) { req.guest = tokenOf(req); if (!req.guest) { req.guest = crypto.randomBytes(32).toString('base64url'); headers.push(`Set-Cookie: ${cookie(req.guest, 365 * 86400, secure)}`); } },
-    came(token, name) {
+    came(token, name, said) {
       if (!token) return null;
-      let g = byToken(token); const now = Date.now();
+      let g = byToken(token); if (g?.out) { if (!same(g, said)) return null; delete g.out; } const now = Date.now();
       if (!g) { g = { id: `V${++data.seq}`, hash: hash(token), first: now, times: 0 }; data.list.push(g); }
-      Object.assign(g, { name, last: now, times: g.times + 1 });
+      Object.assign(g, { ...(!member(g) && { name, said }), last: now, times: g.times + 1 });
       if (data.list.length > MAX) { const drop = data.list.filter((x) => !x.user && x !== g).sort((a, b) => a.last - b.last)[0]; if (drop) data.list.splice(data.list.indexOf(drop), 1); }
       soon(); return g;
     },
     granted: (g) => !!member(g),
-    claim: (req) => member(byToken(tokenOf(req))),
-    forget: (secure) => cookie('', 0, secure),
+    claim: (req) => { const g = byToken(tokenOf(req)); return g?.out ? null : member(g); },
+    leave(req) { const g = byToken(tokenOf(req)); if (member(g)) { g.out = true; save(); } },
     list(online) {
       const here = data.list.filter((g) => !g.user && !g.hidden).sort((a, b) => b.last - a.last), known = new Set(data.list.map((g) => nameKey(g.name)));
       return [...here.map((g) => ({ id: g.id, name: g.name, last: nowText(new Date(g.last)), times: g.times, online: online.has(g.id) })),

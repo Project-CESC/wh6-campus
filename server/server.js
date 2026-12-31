@@ -248,7 +248,7 @@ async function api(req, res, url, query) {
   const seg = url.split('/').slice(2); // ['parts','guoji','claim']
   if (!user) {
     if (req.method !== 'POST' || req.headers['sec-fetch-site'] === 'cross-site') throw new Oops(405, '只收 POST');
-    if (seg[0] === 'logout') return json({}, 200, { 'Set-Cookie': [sessions.close(req, https(req)), guests.forget(https(req))] });
+    if (seg[0] === 'logout') { guests.leave(req); return json({}, 200, { 'Set-Cookie': sessions.close(req, https(req)) }); }
     if (seg[0] === 'join') { // 全部放行开着:不用码,起个名字就进
       V.knock(ipOf(req)); const name = V.tidyName((await readJson(req, 2000)).name); if (V.badName(name)) throw new Oops(400, name ? '这个名字用不了,换一个' : '先起个名字');
       const r = guests.join(req, name, https(req)); if (r.fresh) log('guest-auto', r.user, { ip: ipOf(req) }); log('login', r.user, { ip: ipOf(req) });
@@ -530,7 +530,7 @@ wss.on('connection', (ws, req) => {
       if (!user.visitor && all.filter((x) => x.user === user.id).length >= 3) return deny('你已经开了 3 个窗口,关掉一个再进', 4002);
       const world = String(m.world || 'main'); if (user.visitor && !V.mayEnter(world)) return deny('这个世界要邀请码才能进', 4003); if (!worlds.seen(user, world)) return deny('这个世界进不去了,作者可能收回去了', 4003);
       const id = newId(), me = { id, user: user.id, role: user.role, name: user.visitor ? V.nameOf(m.name, ['站长', ...users.names(), ...all.map((x) => x.name)], id) : user.name, ...(user.visitor ? { visitor: true, from, key: crypto.randomBytes(9).toString('hex') } : { show: user.show || '' }), x: num(m.x, -160, 118), y: num(m.y ?? 8.5, -19, 208), a: 0, v: 0, moved: true, world: '' };
-      const guest = user.visitor ? guests.came(req.guest, me.name) : null; if (guest) me.guest = guest.id;
+      const guest = user.visitor ? guests.came(req.guest, me.name, V.tidyName(m.name)) : null; if (guest) me.guest = guest.id;
       sockets.set(ws, me);
       const players = moveTo(ws, me, world);
       send(ws, { t: 'welcome', id: me.id, world, me: user.visitor ? { ...whoami(user), name: me.name, roleName: '访客' } : whoami(user), players, ...(me.key && { key: me.key, admit: !!guests.opening() }), ...(user.role === 'owner' && { queue: records.waiting(), models: models.waiting(), worlds: worlds.waiting() }) });

@@ -53,10 +53,10 @@ test('只有站长能授权,而且不能授权成站长', async () => {
   assert.equal((await boss(`/api/guests/${g.id}`, { name: '路人', role: 'owner' })).status, 400); assert.equal((await boss(`/api/guests/${g.id}`, { name: '小编', role: 'editor' })).status, 409, '重名');
   await boss(`/api/guests/${g.id}`, { act: 'hide' }); assert.ok(!(await list()).some((x) => x.id === g.id)); a.ws.close();
 });
-test('以前来过的:给码;退出登录连钥匙一起清', async () => {
+test('以前来过的:给码;退出登录留着钥匙', async () => {
   const g = (await list()).find((x) => x.old); const r = (await boss(`/api/guests/${g.id}`, { name: g.name, role: 'editor' })).data;
   assert.equal(r.old, true); assert.equal((await s.as(r.code)('/api/me')).data.me.name, '小河'); assert.ok(!(await list()).some((x) => x.old));
-  const out = await fetch(`${s.base}/api/logout`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); assert.ok(out.headers.getSetCookie().some((c) => /^wh6v=;.*Max-Age=0/.test(c)));
+  const out = await fetch(`${s.base}/api/logout`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); assert.ok(!out.headers.getSetCookie().some((c) => /^wh6v=/.test(c)), '钥匙留着');
 });
 test('全部放行:来过的当场收,新来的起了名字就收;没起名字的、关了以后的不收', async () => {
   const flip = (b) => boss('/api/guests/open', b), users = async () => (await boss('/api/users')).data;
@@ -73,4 +73,20 @@ test('全部放行:来过的当场收,新来的起了名字就收;没起名字�
   assert.equal((await (await say('门口的')).json()).me.name, '门口的2'); assert.equal((await say('站长')).status, 400); assert.equal((await say('')).status, 400); assert.equal((await s.as('')('/api/stats')).data.admit, true);
   await flip({ on: false }); assert.equal((await say('晚了')).status, 403); assert.equal((await s.as('')('/api/stats')).data.admit, false); const late = await visit('晚到的'); await sleep(150); assert.ok(!late.got.some((m) => m.t === 'granted')); assert.equal((await me(late.cookie)).status, 401);
   assert.equal((await me(was.cookie)).me.role, 'editor', '关了不影响已经收的'); for (const x of [blank, twin, late]) x.ws.close();
+});
+test('退出再进还是同一个人:钥匙不删;填别的名字才算换人;放行关了也回得来', async () => {
+  const post = (u, b, j) => fetch(`${s.base}${u}`, { method: 'POST', headers: { 'Content-Type': 'application/json', origin: s.base, cookie: str(j) }, body: JSON.stringify(b) });
+  const str = (j) => Object.entries(j).map(([k, v]) => `${k}=${v}`).join('; '), jar = (r, j) => { for (const c of r.headers.getSetCookie()) { const [k, v] = c.split(';')[0].split('='); if (v) j[k] = v; else delete j[k]; } };
+  const join = async (name, j) => { const r = await post('/api/join', { name }, j); jar(r, j); return { status: r.status, me: (await r.json()).me }; }, out = async (j) => jar(await post('/api/logout', {}, j), j);
+  await boss('/api/guests/open', { on: true, role: 'editor', days: 1 });
+  const j = {}, a = (await join('鬼哥', j)).me; assert.equal(a.name, '鬼哥');
+  assert.equal((await me(`wh6v=${j.wh6v}`)).me.id, a.id, '第二次来直接登录');
+  await out(j); assert.ok(j.wh6v && !j.wh6); assert.equal((await me(str(j))).status, 401, '退出了就是退出了');
+  assert.equal((await join('鬼哥', j)).me.id, a.id, '退出再进还是他'); assert.equal((await me(`wh6v=${j.wh6v}`)).me.id, a.id, '又能自动登录');
+  const k = {}, b = (await join('鬼哥', k)).me; assert.equal(b.name, '鬼哥2'); await out(k); assert.equal((await join('鬼哥', k)).me.id, b.id, '带数字的也认得回来');
+  await out(k); const c = (await join('小妹', k)).me; assert.equal(c.name, '小妹'); assert.notEqual(c.id, b.id);
+  await out(j); await boss('/api/guests/open', { on: false });
+  const x = await visit('路过的', str(j)); await sleep(100); assert.ok(!x.got.some((m) => m.t === 'granted')); x.ws.close();
+  const y = await visit('鬼哥', str(j)); await until(() => y.got.some((m) => m.t === 'granted'), 2000, '认出来'); assert.equal((await me(str(j))).me.id, a.id); y.ws.close();
+  await out(j); assert.equal((await join('鬼哥', j)).me.id, a.id); assert.equal((await join('生人', {})).status, 403);
 });
