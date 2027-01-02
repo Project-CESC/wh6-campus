@@ -32,6 +32,7 @@ export function createPlay(ctx) {
       }
       for (const [k, e] of Object.entries(doc.base || {})) { stage.base(e.match || {}, e.set || {}, undo); if (e.set?.model) { const key = `${layer.key}:楼-${k}`; stage.put(key, { model: e.set.model }, [0, 0, 0]); layer.keys.push(key); } } // 换掉整栋楼
       for (const g of gridsIn(layer)) walls(layer, g);
+      for (const [n, f] of Object.entries(doc.files || {})) if (ctx.rooms && /^parts\/.+\.glb$/.test(n) && f.sha) { ctx.rooms.show(f.sha); undo.push(() => ctx.rooms.hide(f.sha)); }
       if (doc.look) { layer.look = { look: doc.look }; stage.looks.push(layer.look); }
     } finally { current = null; }
   }

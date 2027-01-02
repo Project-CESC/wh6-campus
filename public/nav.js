@@ -2,6 +2,28 @@
 // 坐标是平面地图:x 向东,y 向校内,z 是高度。这个文件不碰画面,也不碰网络。
 export const RADIUS = 0.32, EYE = 1.62;
 const STEP_UP = 0.4, STEP_DOWN = 0.6;
+// 身子的粗细和高矮,照 people.js 里的人量的:垂着手最宽 0.24 米,最高 1.8 米
+export const GIRTH = 0.24, TALL = 1.78;
+const LOW = 0.95, LEGS = 0.5; // 矮于 0.95 米的(课桌)只挡腿,不挡肩膀:碰它的时候身子按一半粗算,不然课桌之间的过道挤不进去
+const BODY = 0.22; // 撞墙用的。格子有 0.2 米,本来就往外多占一点,所以比身子略细,门口才不蹭
+
+/** 人和人不互相穿过去。me、crowd 里每个人 { x, y, z, id },step 是这一帧想走的 [dx, dy],返回改过的一步。
+ *  迎面挡住,斜着会贴边滑;顶着不放大半秒就让挤过去,堵不死门口;站在同一点上的(刚进来时)慢慢分开。 */
+export function jostle(me, step, crowd, dt) {
+  const D = GIRTH * 2, feet = (me.z || 0) + (me.air || 0), held = me.squeeze ||= new Map(); let [dx, dy] = step;
+  for (const o of crowd) {
+    const s = held.get(o.id), x = me.x - o.x, y = me.y - o.y, d = Math.hypot(x, y);
+    if (d > D + 0.5 || Math.abs((o.z ?? feet) - feet) > 1.5) { if (s) held.delete(o.id); continue; }
+    if (s?.pass) { if (d > D + 0.05) held.delete(o.id); continue; } // 正在挤过去,分开了才重新算数
+    const a = d > 0.02 ? [x / d, y / d] : [Math.cos(o.id * 2.4), Math.sin(o.id * 2.4)], into = -(dx * a[0] + dy * a[1]), room = Math.max(0, d - D);
+    if (into > room) {
+      const want = Math.hypot(dx, dy), t = (s?.t || 0) + dt; dx += a[0] * (into - room); dy += a[1] * (into - room);
+      if (into > want * 0.5) { if (t > 0.8) { held.set(o.id, { pass: true }); dx = step[0]; dy = step[1]; continue; } held.set(o.id, { t }); }
+    } else if (s && into <= 0) held.delete(o.id);
+    if (d < D * 0.8) { const k = Math.min(D - d, (1 - d / D) * 1.6 * dt); dx += a[0] * k; dy += a[1] * k; } // 轻轻碰到不挪,别人走过来就不会把站着的人推走
+  }
+  return [dx, dy];
+}
 
 /** 地面高度增量,x 向东、y 向校内。main.js 走路用的也是这一个函数。 */
 export function raised(r, x, y) {
@@ -28,10 +50,10 @@ export function openGrid(bytes, { at = [0, 0, 0], rot = 0 } = {}) {
     top(x, y, limit) { const [u, v] = loc(x, y), k = cell(Math.floor(u), Math.floor(v)); let best = null; if (k >= 0) for (let s = first[k]; s < first[k] + count[k]; s++) { const z = span[s * 2 + 1] / 100 + H; if (z <= limit && (best === null || z > best)) best = z; } return best; },
     // 站在这儿(脚在 feet),身子会不会碰到东西
     hit(x, y, feet, r, tall) {
-      const [u, v] = loc(x, y), q = r / c, lo = (feet + 0.5 - H) * 100, hi = (feet + tall - H) * 100;
+      const [u, v] = loc(x, y), q = r / c, lo = (feet + 0.5 - H) * 100, hi = (feet + tall - H) * 100, low = (feet + LOW - H) * 100, near = (q * LEGS) ** 2;
       for (let j = Math.floor(v - q); j <= Math.floor(v + q); j++) for (let i = Math.floor(u - q); i <= Math.floor(u + q); i++) {
-        const k = cell(i, j); if (k < 0 || !count[k]) continue; const dx = u - Math.max(i, Math.min(i + 1, u)), dy = v - Math.max(j, Math.min(j + 1, v)); if (dx * dx + dy * dy >= q * q) continue;
-        for (let s = first[k]; s < first[k] + count[k]; s++) if (span[s * 2 + 1] > lo && span[s * 2] < hi) return true;
+        const k = cell(i, j); if (k < 0 || !count[k]) continue; const dx = u - Math.max(i, Math.min(i + 1, u)), dy = v - Math.max(j, Math.min(j + 1, v)); const d = dx * dx + dy * dy; if (d >= q * q) continue;
+        for (let s = first[k]; s < first[k] + count[k]; s++) if (span[s * 2 + 1] > lo && span[s * 2] < hi && (d < near || span[s * 2 + 1] > low)) return true;
       }
       return false;
     },
@@ -46,9 +68,9 @@ export function gridsIn({ key, doc }) {
 }
 
 export function createNav(world) {
-  const grids = new Map(), BODY = 0.2;
+  const grids = new Map();
   const covered = (x, y) => { for (const g of grids.values()) if (g.has(x, y)) return true; return false; };
-  const blocked = (x, y, feet) => { for (const g of grids.values()) if (g.hit(x, y, feet, BODY, 1.65)) return true; return false; };
+  const blocked = (x, y, feet) => { for (const g of grids.values()) if (g.hit(x, y, feet, BODY, TALL)) return true; return false; };
   const deck = (x, y, limit) => { let best = null; for (const g of grids.values()) { const z = g.top(x, y, limit); if (z !== null && (best === null || z > best)) best = z; } return best; };
   function setGrid(key, g) { if (g) grids.set(key, g); else grids.delete(key); edges.clear(); }
   // 玩法和平行世界里摆的、能撞能站的东西:{ x, y, cos, sin, hx, hy, r, z0, z1, id }。有 r 是圆柱,没有就是转过角度的方块
@@ -180,11 +202,19 @@ export function createNav(world) {
     return best;
   }
   const ground = (x, y) => surface(x, y).z;
+  // 从 a 往 b 看([x, y, 高]),碰到改过的楼的墙、楼板之前能退多远(0 到 1)。第三人称的镜头用
+  function sight(a, b) {
+    const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 0.12); if (!grids.size) return 1;
+    for (let i = 1; i <= n; i++) { const k = i / n, x = a[0] + (b[0] - a[0]) * k, y = a[1] + (b[1] - a[1]) * k, z = a[2] + (b[2] - a[2]) * k; for (const g of grids.values()) if (g.hit(x, y, z - 0.6, 0.12, 0.7)) return (i - 1) / n; }
+    return 1;
+  }
 
   // 走一步:太高的坎、太深的落差和不可进入的区域走不过去,贴着边滑。p 是 { x, y, z 脚下那层的高度, air 离地多高, vz }
   function move(p, dx, dy) {
     const x = p.x, y = p.y, feet = p.z + (p.air || 0), from = surface(x, y, feet), free = from.top || from.drop || p.air > 0, held = grids.size && covered(x, y), stuck = grids.size && blocked(x, y, feet); // 摆出来的台子可以往下跳
-    for (const [ax, ay] of [[dx, dy], [dx, 0], [0, dy]]) {
+    const full = Math.hypot(dx, dy), turn = (a) => [(dx * Math.cos(a) - dy * Math.sin(a)) * 0.8, (dx * Math.sin(a) + dy * Math.cos(a)) * 0.8], tries = [[dx, dy], [dx, 0], [0, dy]];
+    if (grids.size && !stuck && blocked(x + dx, y + dy, feet)) tries.splice(1, 2, ...[[dx, 0], [0, dy]].filter((q) => Math.hypot(...q) > full * 0.3), turn(0.7), turn(-0.7), turn(1.15), turn(-1.15), ...[[dx, 0], [0, dy]].filter((q) => Math.hypot(...q) <= full * 0.3)); // 蹭到门框、桌角:侧一点绕过去。正对着平墙时侧着也还是墙,不会自己滑走
+    for (const [ax, ay] of tries) {
       p.x = x + ax; p.y = y + ay;
       collide(p, from.up && from, RADIUS, feet);
       if (grids.size && ((!stuck && blocked(p.x, p.y, feet)) || (held && Math.hypot(p.x - x - ax, p.y - y - ay) > 0.6))) continue;
@@ -250,5 +280,5 @@ export function createNav(world) {
     } };
   }
   const path = (from, to) => seek(from, to).run();
-  return { world, extra, grids, setGrid, blocked, collide, base, surface, ground, move, walk, walkable, seek, path };
+  return { world, extra, grids, setGrid, blocked, collide, base, surface, ground, sight, move, walk, walkable, seek, path };
 }

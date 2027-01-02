@@ -21,9 +21,13 @@ import { journal, clean, Oops } from './store.js';
 import * as V from './visitors.js';
 import { openGuests } from './guests.js';
 import { FLOW, tidy } from './flow-files.js';
+import * as fast from './fast.js';
+import * as near from './relay.js';
+import { readUp, packDown } from '../public/moves2.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const env = process.env;
+const MIRROR = /^(https:\/\/[\w.-]+|http:\/\/localhost:\d+)$/.test(env.MIRROR || '') ? env.MIRROR : ''; // 大贴图另放一份的地方,见 askMirror
 const PORT = Number(env.PORT || 8016);
 const HOST = env.HOST || (process.argv.includes('--lan') ? '0.0.0.0' : '127.0.0.1');
 const DATA = path.resolve(env.DATA_DIR || path.join(ROOT, 'data'));
@@ -100,7 +104,7 @@ function spend(user, cost = 1, kind = '') { // kind 'eye' 是照相和试跑,'di
 
 // ---------------------------------------------------------------- 场景文件:名字带指纹,浏览器存一年
 const ASSETS = { hi: 'campus_hi.glb', lo: 'campus_lo.glb', sky: 'sky.hdr', skyLo: 'sky_lo.hdr', ao: 'ground_ao.jpg', world: 'world.json', sun: 'sky.json' };
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.glb': 'model/gltf-binary', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.hdr': 'application/octet-stream', '.md': 'text/markdown; charset=utf-8', '.gz': 'application/gzip', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.wasm': 'application/wasm', '.nav': 'application/octet-stream', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.glb': 'model/gltf-binary', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.hdr': 'application/octet-stream', '.md': 'text/markdown; charset=utf-8', '.gz': 'application/gzip', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.wasm': 'application/wasm', '.nav': 'application/octet-stream', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.m4a': 'audio/mp4' };
 const assets = new Map(); // 名字 -> { file, sha, size, br?, webp? }
 const fileSha = (f) => new Promise((res, rej) => { const h = crypto.createHash('sha256'); fs.createReadStream(f).on('data', (d) => h.update(d)).on('error', rej).on('end', () => res(h.digest('hex').slice(0, 16))); });
 let missing = [];
@@ -138,6 +142,10 @@ async function prepare() {
 
 // 给 AI 照相用的底片。站长换了哪栋楼,就跟着重做
 let campus = null, flows = null;
+// 分流:MIRROR 填了网址,就去那边问有哪些包(list.json),告诉网页可以从那边下。问不到就当没有,一切照旧
+let mirror = [];
+async function askMirror() { try { const r = await fetch(`${MIRROR}/list.json`, { signal: AbortSignal.timeout(15000), redirect: 'error' }); if (!r.ok) throw new Error(String(r.status)); const l = (await r.json()).f; mirror = Array.isArray(l) ? l.filter((n) => typeof n === 'string' && /^[0-9a-f]{20}\.bin$/.test(n)).slice(0, 300) : []; } catch (e) { mirror = []; console.log('分流那边问不到,先都走直连:', e.message); } }
+if (MIRROR) { askMirror(); setInterval(askMirror, 600e3).unref(); }
 function develop() {
   if (!campus) return;
   const live = models.live().map((l) => ({ part: l.part, file: models.file({ role: 'owner' }, l.url.hi.split('/').at(-1)) }));
@@ -167,20 +175,27 @@ function indexHtml() {
     SITE.police && `<a href="https://beian.mps.gov.cn/#/query/webSearch?code=${n || ''}" target="_blank" rel="noopener">${esc(SITE.police)}</a>`,
   ].filter(Boolean).join(' · ');
   html = html.replaceAll('{{TITLE}}', esc(SITE.title)).replaceAll('<!--BEIAN-->', foot);
-  const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html)[1];
-  return { html, hash: crypto.createHash('sha256').update(map).digest('base64') };
+  // 来回一趟香港要零点几秒,所以首页一到就把后面要用的全列出来一起下,不等一个文件到了才知道下一个。样式直接写进首页
+  html = html.replace(/<link rel="stylesheet" href="\/([\w.]+)">/g, (_, f) => `<style>${fs.readFileSync(path.join(ROOT, 'public', f), 'utf8').replace(/url\("?(title\/[\w.]+)"?\)/g, 'url("/$1")')}</style>`);
+  const art = '<link rel="preload" href="/title/show.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/title/plaza.webp" as="image"><link rel="preload" href="/title/plaza-d.webp" as="image">', mods = '<link rel="modulepreload" href="/boot.js">';
+  const ask = V.OPEN ? '<script>try{if(!(navigator.connection&&navigator.connection.saveData)){let q=new URLSearchParams(location.search).get("q")||localStorage.getItem("q")||(matchMedia("(pointer: coarse)").matches?"lo":"hi");window.wh6scene={q,at:Date.now(),p:fetch("/api/scene?flow="+q,{credentials:"same-origin"}).then(r=>r.ok?r.json():null).catch(()=>null)}}}catch{}setTimeout(()=>{for(const u of ' + JSON.stringify(EARLY) + '){const l=document.createElement("link");l.rel="modulepreload";l.href=u;document.head.append(l)}},150)</script>' : ''; // 晚一点点再要大的,让标题页的小文件先走
+  html = html.replace('<!--EARLY-->', art + ask + mods);
+  return { html, hash: [...html.matchAll(/<script(?: type="importmap")?>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`).join(' ') };
 }
+const EARLY = ['main', 'flow', 'studio', 'collab', 'lift', 'nav', 'people', 'look', 'ui', 'map', 'roomlight', 'merge', 'moves2', 'fast', 'relay', ...['play', 'gates', 'core', 'looks', 'shapes', 'stage', 'audio'].map((n) => `play/${n}`)].map((n) => `/${n}.js`).concat(['build/three.core.js', 'build/three.module.js', ...['loaders/GLTFLoader', 'loaders/HDRLoader', 'libs/meshopt_decoder.module', 'utils/BufferGeometryUtils', 'utils/SkeletonUtils'].map((n) => `jsm/${n}.js`)].map((n) => `/vendor/three/${n}`)); // main.js 一路会用到的
 const index = indexHtml();
 const HTML_HEAD = {
-  'Content-Security-Policy': `default-src 'none'; script-src 'self' 'sha256-${index.hash}' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; media-src 'self' blob:; img-src 'self' blob: data:; connect-src 'self' blob: data:; worker-src 'self' blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,
+  'Content-Security-Policy': `default-src 'none'; script-src 'self' ${index.hash} 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; media-src 'self' blob:; img-src 'self' blob: data:; connect-src 'self' blob: data:${MIRROR ? ` ${MIRROR}` : ''}${near.ORIGIN ? ` ${near.ORIGIN}` : ''}; worker-src 'self' blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,
   'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 };
 const pages = new Map([['/', { buf: Buffer.from(index.html), type: '.html' }], ['/robots.txt', { buf: Buffer.from('User-agent: *\nDisallow: /\n'), type: '.md' }]]);
-for (const f of ['boot.js', 'main.js', 'studio.js', 'collab.js', 'lift.js', 'nav.js', 'people.js', 'moves.js', 'flow.js', 'title.js', 'workshop.js', 'merge.js', 'wh6-mcp.mjs', ...['audio', 'gates', 'core', 'looks', 'play', 'sdk', 'shapes', 'stage', 'vm'].map((n) => `play/${n}.js`)]) pages.set(`/${f}`, { buf: fs.readFileSync(path.join(ROOT, 'public', f)), type: '.js' });
+for (const f of ['boot.js', 'main.js', 'studio.js', 'collab.js', 'lift.js', 'roomlight.js', 'nav.js', 'people.js', 'look.js', 'ui.js', 'map.js', 'moves.js', 'moves2.js', 'fast.js', 'relay.js', 'flow.js', 'title.js', 'workshop.js', 'merge.js', 'music.js', 'wh6-mcp.mjs', ...['audio', 'gates', 'core', 'looks', 'play', 'sdk', 'shapes', 'stage', 'vm'].map((n) => `play/${n}.js`)]) pages.set(`/${f}`, { buf: fs.readFileSync(path.join(ROOT, 'public', f)), type: '.js' });
 for (const d of ['smash', 'cinema']) for (const f of fs.readdirSync(path.join(ROOT, 'public', d))) if (f.endsWith('.js')) pages.set(`/${d}/${f}`, { buf: fs.readFileSync(path.join(ROOT, 'public', d, f)), type: '.js' }); // 只有开了拆楼、电影画面的世界才会下
 pages.set('/vendor/rapier.mjs', { file: path.join(ROOT, 'node_modules/@dimforge/rapier3d-simd-compat/dist/rapier.mjs'), type: '.js', old: 'public, max-age=86400' });
 for (const f of ['title.css', 'hud.css']) pages.set(`/${f}`, { buf: fs.readFileSync(path.join(ROOT, 'public', f)), type: '.css' });
 for (const f of fs.readdirSync(path.join(ROOT, 'public/title'))) if (/\.(webp|woff2)$/.test(f)) pages.set(`/title/${f}`, { file: path.join(ROOT, 'public/title', f), type: path.extname(f), old: 'public, max-age=604800' });
+for (const f of fs.readdirSync(path.join(ROOT, 'public/people'))) pages.set(`/people/${f}`, { file: path.join(ROOT, 'public/people', f), type: f.endsWith('.bin') ? '.hdr' : path.extname(f), old: 'public, max-age=3600' });
+for (const f of fs.readdirSync(path.join(ROOT, 'public/music'))) if (f.endsWith('.m4a')) pages.set(`/music/${f}`, { file: path.join(ROOT, 'public/music', f), type: '.m4a', raw: true, old: 'public, max-age=2592000' }); // 配乐,换曲子就换个文件名
 // 玩法的线程和沙箱引擎。线程自己一条安全策略:就算脚本钻出沙箱,也连不上网
 const CAGE = { 'Content-Security-Policy': "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin' };
 pages.set('/play/worker.js', { buf: fs.readFileSync(path.join(ROOT, 'public/play/worker.js')), type: '.js', head: CAGE });
@@ -199,6 +214,12 @@ const THREE = path.join(ROOT, 'node_modules/three'), SLIM = path.join(ROOT, 'pub
 for (const f of ['build/three.module.js', 'build/three.core.js', 'examples/jsm/loaders/GLTFLoader.js', 'examples/jsm/loaders/HDRLoader.js', 'examples/jsm/libs/meshopt_decoder.module.js', 'examples/jsm/utils/BufferGeometryUtils.js', 'examples/jsm/utils/SkeletonUtils.js']) {
   pages.set(`/vendor/three/${f.replace('examples/', '')}`, { file: fs.existsSync(path.join(SLIM, f)) ? path.join(SLIM, f) : path.join(THREE, f), type: '.js', old: 'public, max-age=86400' });
 }
+{ // 存在浏览器里的那份网页,说明见 public/sw.js。SW=off:让已经存了的也删掉
+  const list = ['/', '/boot.js', '/title.js', '/workshop.js', '/music.js', ...EARLY, ...[...pages.keys()].filter((u) => u.startsWith('/title/'))], h = crypto.createHash('sha256').update(JSON.stringify(HTML_HEAD));
+  for (const u of list) { const p = pages.get(u); p.buf ??= fs.readFileSync(p.file); h.update(u).update(p.buf); }
+  const code = env.SW === 'off' ? "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(l=>Promise.all(l.filter(n=>n.startsWith('wh6-page-')).map(n=>caches.delete(n)))).then(()=>self.registration.unregister())))" : fs.readFileSync(path.join(ROOT, 'public/sw.js'), 'utf8').replace("'{{V}}'", `'${h.digest('hex').slice(0, 16)}'`).replace('{{LIST}}', JSON.stringify(list));
+  pages.set('/sw.js', { buf: Buffer.from(code), type: '.js' });
+}
 function page(req, res, p) {
   p.buf ??= fs.readFileSync(p.file);
   p.etag ??= `"${crypto.createHash('sha1').update(p.buf).digest('hex').slice(0, 16)}"`;
@@ -206,7 +227,7 @@ function page(req, res, p) {
   if (etagOk(req, p.etag)) { res.writeHead(304, head).end(); return; }
   let body = p.buf;
   const accept = req.headers['accept-encoding'] || '';
-  if (/\bbr\b/.test(accept)) { body = p.br ??= zlib.brotliCompressSync(p.buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9 } }); head['Content-Encoding'] = 'br'; }
+  if (p.raw) {} else if (/\bbr\b/.test(accept)) { body = p.br ??= zlib.brotliCompressSync(p.buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9 } }); head['Content-Encoding'] = 'br'; }
   else if (/\bgzip\b/.test(accept)) { body = p.gz ??= zlib.gzipSync(p.buf); head['Content-Encoding'] = 'gzip'; }
   head['Content-Length'] = body.length;
   res.writeHead(200, head).end(req.method === 'HEAD' ? undefined : body);
@@ -263,7 +284,7 @@ async function api(req, res, url, query) {
     if (url === '/api/me') { if (codeOf(req)) log('login', user, { ip: ipOf(req) }); return json({ me: whoami(user), missing }); }
     if (url === '/api/scene') {
       if (missing.length) throw new Oops(503, `站长还没把场景文件放上来(缺 ${missing.join('、')})`);
-      return json({ assets: Object.fromEntries([...assets].map(([k, a]) => [k, { url: `/a/${a.sha}/${a.name}`, size: a.size }])), replaced: models.live(), ready: models.base.ready, nodes: Object.fromEntries(models.base.parts.map((p) => [p.id, p.nodes])), flow: flows && ['hi', 'lo'].includes(query.get('flow')) ? { ...flows[query.get('flow')], sky: flows.tiny.sky, ao: flows.tiny.ao } : null });
+      return json({ assets: Object.fromEntries([...assets].map(([k, a]) => [k, { url: `/a/${a.sha}/${a.name}`, size: a.size }])), replaced: models.live(), ready: models.base.ready, nodes: Object.fromEntries(models.base.parts.map((p) => [p.id, p.nodes])), flow: flows && ['hi', 'lo'].includes(query.get('flow')) ? { ...flows[query.get('flow')], sky: flows.tiny.sky, ao: flows.tiny.ao, ...(mirror.length && { mirror: { base: MIRROR, n: mirror } }) } : null });
     }
     if (url === '/api/records' && user.visitor) return json(V.scene(records.live()));
     if (url === '/api/records') return json({ canEdit: user.role !== 'guest', ...records.list(user) });
@@ -442,6 +463,10 @@ const server = http.createServer({ requestTimeout: 15 * 60e3, headersTimeout: 20
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
     const p = pages.get(url === '/index.html' ? '/' : url);
     if (p) return page(req, res, p);
+    { const m = /^\/light\/(index\.json|[0-9a-f]{32}\.bin)$/.exec(url); if (m) { // 离线算好的室内光照(tools/bake-light.mjs)。随程序带一份在 public/light,数据目录里有的优先
+      const own = path.join(DATA, 'light', m[1]), kit = path.join(ROOT, 'public/light', m[1]), read = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
+      if (m[1] === 'index.json') { res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' }); return res.end(JSON.stringify({ ...read(kit), ...read(own) })); }
+      return stream(req, res, fs.existsSync(own) ? own : kit, { 'Content-Type': 'application/octet-stream', 'Cache-Control': FOREVER, 'X-Content-Type-Options': 'nosniff' }); } }
     if (url === '/healthz') return res.writeHead(200, { 'Content-Type': TYPES['.json'], 'Cache-Control': 'no-store' }).end(JSON.stringify({ ok: true, version: VERSION, ready: models.base.ready, missing: missing.length }));
     if (url.startsWith('/a/')) { // 场景文件:访客也能下,但记着流量
       const user = guestOf(req), count = user.visitor ? V.meter(ipOf(req)) : null;
@@ -494,10 +519,11 @@ const tell = (k, g) => { const all = [...g.set].map((ws) => sockets.get(ws)).fil
   for (const ws of g.set) send(ws, s); };
 function leaveGames(ws, only) { for (const [k, g] of games) if ((!only || k === only) && g.set.delete(ws)) { if (g.set.size) tell(k, g); else games.delete(k); } }
 // 访客眼里的同学都叫“同学”,真名不给陌生人看;本人自己设了给外人看的名字就用那个
-const card = (p, eye) => ({ id: p.id, name: eye.visitor && !p.visitor ? p.show || '同学' : p.name, p: row(p), ...(p.visitor && { v: 1 }) });
+const card = (p, eye) => ({ id: p.id, name: eye.visitor && !p.visitor ? p.show || '同学' : p.name, p: row(p), ...(p.visitor && { v: 1 }), ...(p.look && { l: p.look }) });
+const lookIn = (v) => (typeof v === 'string' && /^[a-e][yb]$/.test(v) ? v : ''); // 自己选的形象,见 public/people.js
 function moveTo(ws, p, world) {
   if (p.world) { leaveGames(ws); toRoom(p.world, { t: 'out', id: p.id }, ws); }
-  p.world = world; p.moved = true;
+  p.world = world; p.moved = true; near.changed(sockets, send);
   for (const [to, o] of room(world)) if (to !== ws) send(to, { t: 'in', ...card(p, o) });
   return room(world).map(([, o]) => card(o, p));
 }
@@ -511,8 +537,9 @@ wss.on('connection', (ws, req) => {
   const late = setTimeout(() => { if (!sockets.has(ws)) ws.close(4000, 'join first'); }, 10000);
   ws.on('pong', () => { ws.alive = true; });
   ws.on('error', () => {});
-  ws.on('message', (raw) => {
+  ws.on('message', (raw, bin) => {
     if (--ws.budget < 0) return;
+    if (bin) { quick(ws, raw); return; }
     let m;
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== 'object') return;
@@ -524,22 +551,27 @@ wss.on('connection', (ws, req) => {
       try { user = m.code ? who(m.code, ip) : sessions.find(req); if (!user && m.v && V.OPEN) { V.knock(ip); user = V.VISITOR; } if (!user) throw new Oops(401, m.v ? '现在要邀请码才能进' : '登录过期了,刷新页面重新输码'); } catch (e) { return deny(e.message, 4001); }
       if (user.agent) return deny('AI 的码不能进场,用接口就行', 4001);
       if (user.visitor && typeof m.back === 'string') for (const [old, x] of sockets) if (x.visitor && x.key === m.back) { gone(old); old.terminate(); } // 断线重连的同一个人:旧的先让位,名字才不会变成“小王2”
+      if (!user.visitor && m.was) for (const [old, x] of sockets) if (x.user === user.id && x.id === m.was) { gone(old); old.terminate(); } // 同学断线重连也一样,不然旧的影子要站几十秒
       const all = [...sockets.values()], strangers = all.filter((x) => x.visitor); // 访客和同学各算各的名额,谁也挤不掉谁
       if (user.visitor && (strangers.length >= V.MAX_VISITORS || strangers.filter((x) => x.from === from).length >= V.PER_IP)) return deny('联机的访客满了', 4010);
       if (!user.visitor && all.length - strangers.length >= MAX_PLAYERS) return deny('人满了,等会儿再来', 4002);
       if (!user.visitor && all.filter((x) => x.user === user.id).length >= 3) return deny('你已经开了 3 个窗口,关掉一个再进', 4002);
       const world = String(m.world || 'main'); if (user.visitor && !V.mayEnter(world)) return deny('这个世界要邀请码才能进', 4003); if (!worlds.seen(user, world)) return deny('这个世界进不去了,作者可能收回去了', 4003);
-      const id = newId(), me = { id, user: user.id, role: user.role, name: user.visitor ? V.nameOf(m.name, ['站长', ...users.names(), ...all.map((x) => x.name)], id) : user.name, ...(user.visitor ? { visitor: true, from, key: crypto.randomBytes(9).toString('hex') } : { show: user.show || '' }), x: num(m.x, -160, 118), y: num(m.y ?? 8.5, -19, 208), a: 0, v: 0, moved: true, world: '' };
+      const id = newId(), me = { id, user: user.id, role: user.role, name: user.visitor ? V.nameOf(m.name, ['站长', ...users.names(), ...all.map((x) => x.name)], id) : user.name, ...(user.visitor ? { visitor: true, from, key: crypto.randomBytes(9).toString('hex') } : { show: user.show || '' }), x: num(m.x, -160, 118), y: num(m.y ?? 8.5, -19, 208), a: 0, v: 0, moved: true, world: '', look: lookIn(m.l), two: m.m === 2, near: near.ON && m.near === 1, at: performance.now(), dir: 0, goal: 0, w: 0 };
       const guest = user.visitor ? guests.came(req.guest, me.name, V.tidyName(m.name)) : null; if (guest) me.guest = guest.id;
       sockets.set(ws, me);
       const players = moveTo(ws, me, world);
-      send(ws, { t: 'welcome', id: me.id, world, me: user.visitor ? { ...whoami(user), name: me.name, roleName: '访客' } : whoami(user), players, ...(me.key && { key: me.key, admit: !!guests.opening() }), ...(user.role === 'owner' && { queue: records.waiting(), models: models.waiting(), worlds: worlds.waiting() }) });
+      send(ws, { t: 'welcome', id: me.id, world, me: user.visitor ? { ...whoami(user), name: me.name, roleName: '访客' } : whoami(user), players, ...(me.key && { key: me.key, admit: !!guests.opening() }), ...(me.near && { near: near.conf(world) }), ...(user.role === 'owner' && { queue: records.waiting(), models: models.waiting(), worlds: worlds.waiting() }) });
       if (guest) { const u = guests.auto(guest); if (u) log('guest-auto', u, { ip, guest: guest.id }); if (u || guests.granted(guest)) send(ws, { t: 'granted' }); else if (guests.opening() && guests.nameless(me.name)) send(ws, { t: 'say', text: '点“聊天”或“批注/改”,起个名字就能一起改' }); }
       log('in', user.visitor ? { id: `v${id}`, name: `访客 ${me.name}` } : user, { ip, world });
     } else if (m.t === 'state') {
-      const was = row(p).join();
+      const was = row(p).join(), from = [p.x, p.y];
       p.x = num(m.x, -160, 118); p.y = num(m.y, -19, 208); p.a = num(m.a, -10, 10); p.v = num(m.v, 0, 10);
-      if (row(p).join() !== was) { p.moved = true; nudge(); }
+      if (row(p).join() !== was) { const d = Math.hypot(p.x - from[0], p.y - from[1]), go = p.v > 0 && d > 0.02 && d < 8; Object.assign(p, { at: performance.now(), goal: go ? p.v : 0, w: 0, ...(go && { dir: Math.atan2(p.y - from[1], p.x - from[0]) }) }); p.moved = true; nudge(); }
+    } else if (m.t === 'look') {
+      const l = lookIn(m.l); if (l && l !== p.look) { p.look = l; toRoom(p.world, { t: 'look', id: p.id, l }, ws); }
+    } else if (m.t === 'rtc') {
+      if (m.sdp) fast.offer(ws, m.sdp, send, (w, d) => { if (--w.budget >= 0) quick(w, d, true); }); else if (m.c) fast.candidate(ws, m.c);
     } else if (m.t === 'go') {
       const world = String(m.world || 'main'), user = p.visitor ? V.VISITOR : users.byId(p.user);
       if (p.visitor && !V.mayEnter(world)) return send(ws, { t: 'world-gone', text: '这个世界要邀请码才能进' });
@@ -569,18 +601,29 @@ wss.on('connection', (ws, req) => {
   });
   ws.on('close', () => { clearTimeout(late); gone(ws); });
 });
+// 走位和对钟,二进制的。从 WebSocket 来和从快车道来都一样,写法见 public/moves2.js
+function quick(ws, raw, udp) {
+  const p = sockets.get(ws); if (!p) return;
+  const d = new DataView(raw.buffer, raw.byteOffset, raw.byteLength), now = performance.now();
+  if (d.byteLength === 9 && d.getUint8(0) === 3) { const b = Buffer.alloc(17); b[0] = 3; raw.copy(b, 1, 1, 9); b.writeDoubleLE(now, 9); if (!udp) send2(ws, b); else fast.push(ws, b); return; } // 从哪条路问的就从哪条路答,不然对方分不清哪条断了
+  const s = readUp(d); if (!s) return;
+  const at = now - Math.min(1000, Math.max(0, (now >>> 0) - s.at)); if (at <= p.at && p.fresh) return; // 迟到的旧消息不要
+  Object.assign(p, { x: num(s.x, -160, 118), y: num(s.y, -19, 208), a: s.a, v: num(s.v, 0, 10), goal: num(s.goal, 0, 10), dir: s.dir, w: s.w, at, fresh: true, moved: true }); nudge();
+}
+const send2 = (ws, b) => { if (ws.readyState === 1 && ws.bufferedAmount < 60000) ws.send(b); };
 function gone(ws) {
+    fast.close(ws);
     const p = sockets.get(ws);
     if (!p) return;
     leaveGames(ws);
-    sockets.delete(ws);
+    sockets.delete(ws); near.changed(sockets, send);
     toRoom(p.world, { t: 'out', id: p.id });
     log('out', p.visitor ? { id: `v${p.id}`, name: `访客 ${p.name}` } : { id: p.user, name: p.name });
 }
 setInterval(() => { for (const ws of wss.clients) ws.budget = 130; }, 2000).unref();
 // 只发动过的人,而且只发给同一个世界里的,省带宽。有人动了就马上发,不等固定的钟;两次之间至少隔 50 毫秒,人多时隔 100,免得占满带宽
 let pushed = 0, pushing = null;
-function nudge() { pushing ??= setTimeout(push, Math.max(0, pushed + (sockets.size > 24 ? 100 : 50) - performance.now())); }
+function nudge() { pushing ??= setTimeout(push, Math.max(0, pushed + (sockets.size > 30 ? 66 : sockets.size > 10 ? 50 : 20) - performance.now())); }
 function push() {
   pushing = null; pushed = performance.now();
   const by = new Map();
@@ -594,10 +637,13 @@ function push() {
       buf.writeUInt16LE(p.id, o); buf.writeUInt16LE(Math.round((p.x + 200) * 100), o + 2); buf.writeUInt16LE(Math.round((p.y + 50) * 100), o + 4);
       buf[o + 6] = Math.round((turn - Math.floor(turn)) * 256) & 255; buf[o + 7] = Math.round(p.v * 20);
     });
-    for (const [ws] of here) if (ws.readyState === 1 && ws.bufferedAmount < 60000) ws.send(buf); // 网太差、堆着没发完的先跳过
+    for (const [ws, me] of here) { // 网太差、堆着没发完的先跳过
+      if (!me.two) { send2(ws, buf); continue; }
+      const l = list.filter((p) => p !== me); for (let i = 0; i < l.length; i += 80) { const b = Buffer.from(packDown(l.slice(i, i + 80), pushed)); if (!fast.push(ws, b)) send2(ws, b); }
+    }
   }
 }
-setInterval(() => { for (const ws of wss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; ws.ping(); } }, 20000).unref();
+setInterval(() => { for (const ws of wss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; ws.ping(); } }, 12000).unref();
 
 // ---------------------------------------------------------------- 启动
 if (!users.owners().length) {

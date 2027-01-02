@@ -145,7 +145,7 @@ async function extract({ glb, nodes, out, raise }) {
 
 const OK_EXT = new Set(['KHR_materials_emissive_strength', 'KHR_materials_unlit', 'KHR_materials_specular', 'KHR_materials_ior', 'KHR_materials_clearcoat', 'KHR_materials_sheen',
   'KHR_materials_transmission', 'KHR_materials_volume', 'KHR_materials_iridescence', 'KHR_materials_anisotropy', 'KHR_texture_transform', 'KHR_mesh_quantization', 'EXT_meshopt_compression', 'KHR_meshopt_compression', 'EXT_texture_webp', 'KHR_lights_punctual']);
-const LIMIT = { tris: 400e3, prims: 500, copies: 8000, nodes: 4000, images: 40, elements: 12e6, pixels: 8192 * 8192 };
+const LIMIT = { tris: 600e3, prims: 900, copies: 8000, nodes: 4000, images: 64, elements: 12e6, pixels: 8192 * 8192 };
 
 // 先看一遍上传的 .glb 有没有毛病,没有就解开
 async function vet(buf, LIMIT) {

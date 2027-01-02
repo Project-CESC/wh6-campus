@@ -1,6 +1,6 @@
 // 建模指令:查一遍写得对不对,把“一面带门窗的墙”“一间房”“一段楼梯”拆成最基本的几何。真正动模型的是 sculpt.js。
 // 坐标都是地图坐标 [x, y, h],单位米,绝对位置。
-export const MAX_OPS = 6000, MAX_RECIPE = 6e6;
+export const MAX_OPS = 6000, MAX_RECIPE = 10e6;
 export const PART = /^[a-z][a-z0-9_]{1,19}$/;
 const num = (v, lo, hi) => { if (typeof v !== 'number' && typeof v !== 'string') return undefined; v = Number(v); return Number.isFinite(v) ? Math.round(Math.min(hi, Math.max(lo, v)) * 1e4) / 1e4 : undefined; };
 const N = (lo, hi) => (v) => num(v, lo, hi), T = (n) => (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : undefined), B = (v) => (typeof v === 'boolean' ? v : undefined);

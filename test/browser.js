@@ -13,7 +13,7 @@ import { Texture } from ${JSON.stringify(at('node_modules/three/build/three.modu
 export class WebGLRenderer {
   constructor() { this.domElement = document.createElement('canvas'); this.domElement.width = 800; this.domElement.height = 600; this.shadowMap = {}; this.frames = 0; this.capabilities = { getMaxAnisotropy: () => 16, maxTextureSize: 8192 }; this.toneMappingExposure = 1;
     this.domElement.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600 }); this.domElement.setPointerCapture = () => {}; }
-  setPixelRatio() {} getPixelRatio() { return 1; } setSize() {} async compileAsync() {} render(s) { s.updateMatrixWorld(); this.frames++; }
+  setRenderTarget() {} clear() {} readRenderTargetPixels() {} setPixelRatio() {} getPixelRatio() { return 1; } setSize() {} async compileAsync() {} render(s) { s.updateMatrixWorld(); this.frames++; }
   setAnimationLoop(fn) { clearInterval(this.timer); if (fn) this.timer = setInterval(() => fn(performance.now()), 16); }
 }
 export class PMREMGenerator { fromEquirectangular() { return { texture: new Texture() }; } fromScene() { return { texture: new Texture(), dispose() {} }; } }`;

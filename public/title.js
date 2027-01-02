@@ -6,7 +6,7 @@ export const SCENES = {
   steps: { file: 'steps', at: [0.5, 0.5], where: '楼前广场', when: '灯刚亮' },
   pond: { file: 'pond', at: [0.62, 0.5], where: '景观池边', when: '天快黑了' },
 };
-const TIPS = ['按住 Shift 是跑,V 换成看着自己走。', '右上角“去哪儿”能直接跳到孔子像、二层平台这些地方。', '每个人都能开自己的平行世界,在里面随便改,主世界不会动。', '你的 AI 也能进来干活:回主菜单点“创作工坊”。', '哪里和记忆里不一样?对着它点一下,写条批注。', '有人在的时候,回车就能聊天。'];
+const TIPS = ['按住 Shift 是跑,滚轮拉远拉近,V 换成用眼睛看。', '点开左上角的小地图,能直接跳到孔子像、二层平台这些地方。', '每个人都能开自己的平行世界,在里面随便改,主世界不会动。', '你的 AI 也能进来干活:回主菜单点“创作工坊”。', '哪里和记忆里不一样?对着它点一下,写条批注。', '有人在的时候,回车就能聊天。'];
 
 const el = (tag, props = {}, ...kids) => {
   const n = document.createElement(tag);
@@ -104,9 +104,9 @@ function backdrop(root, base) {
   return { show, warm: (key) => get(key).catch(() => {}), stop() { alive = false; cancelAnimationFrame(raf); gl?.getExtension('WEBGL_lose_context')?.loseContext(); canvas.remove(); still.remove(); cache.clear(); } };
 }
 
-// ---------------------------------------------------------------- 声音:全是现场合成的,没有音频文件
+// ---------------------------------------------------------------- 声音:第一次来是现场合成的,不占下载;以后来放真乐器录的那首
 function sound() {
-  let on = localStorage.getItem('sound') !== '0', ctx = null, out = null, timer = 0, step = 0, at = 0;
+  let on = localStorage.getItem('sound') !== '0', ctx = null, out = null, timer = 0, step = 0, at = 0, real = null, over = false;
   const hz = (m) => 440 * 2 ** ((m - 69) / 12);
   const CHORDS = [[45, 52, 57, 60, 64, 71], [41, 48, 57, 60, 64, 67], [48, 55, 59, 64, 67, 74], [43, 50, 57, 59, 62, 69]];
   const BAR = 60 / 76 * 4;
@@ -120,7 +120,10 @@ function sound() {
     const room = ctx.createConvolver(); room.buffer = ir; const wet = ctx.createGain(); wet.gain.value = 0.32; room.connect(wet).connect(out);
     out.room = room;
     at = ctx.currentTime + 0.1; step = 0;
-    timer = setInterval(plan, 250); plan();
+    const synth = () => { if (ctx && !timer && !over) { timer = setInterval(plan, 250); plan(); } };
+    if (!navigator.serviceWorker?.controller || navigator.connection?.saveData) return synth(); // 第一次来,网留给校园模型
+    setTimeout(() => { if (!real?.playing) synth(); }, 2500); // 一会儿还没下来就先用合成的垫着
+    import('/music.js').then(({ createMusic }) => { if (!over) real = createMusic({ pick: () => 'gate', allowed: () => on, level: 0.55, onStart: () => { clearInterval(timer); timer = -1; } }); }).catch(() => synth());
   }
   function voice(f, t, len, { type = 'sawtooth', vol = 0.05, cut = 900, q = 0.6, atk = 0.02, pan = 0, open = cut } = {}) {
     const o = ctx.createOscillator(), g = ctx.createGain(), l = ctx.createBiquadFilter(), p = ctx.createStereoPanner();
@@ -147,8 +150,8 @@ function sound() {
   return {
     get on() { return on; }, wake, tick,
     ok() { tick(660, 0.07); setTimeout(() => tick(990, 0.07), 90); }, no() { tick(190, 0.12); },
-    toggle() { on = !on; localStorage.setItem('sound', on ? '1' : '0'); if (on) { if (ctx) { ctx.resume(); out.gain.setTargetAtTime(0.5, ctx.currentTime, 0.4); } else wake(); } else out?.gain.setTargetAtTime(0, ctx.currentTime, 0.15); return on; },
-    stop() { clearInterval(timer); if (ctx) { const c = ctx; out.gain.setTargetAtTime(0, c.currentTime, 0.5); setTimeout(() => c.close(), 2500); ctx = null; } },
+    toggle() { on = !on; localStorage.setItem('sound', on ? '1' : '0'); if (on) { if (ctx) { ctx.resume(); out.gain.setTargetAtTime(0.5, ctx.currentTime, 0.4); } else wake(); real?.tick(); } else out?.gain.setTargetAtTime(0, ctx.currentTime, 0.15); return on; },
+    stop() { over = true; real?.stop(); clearInterval(timer); if (ctx) { const c = ctx; out.gain.setTargetAtTime(0, c.currentTime, 0.5); setTimeout(() => c.close(), 2500); ctx = null; } },
   };
 }
 

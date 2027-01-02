@@ -55,7 +55,7 @@ export function openLab({ cacheDir, blobs }) {
       return run(LOCK, { input: JSON.stringify({ ...o, world: campus.world, objects: o.mods.some((m) => /\.\s*find\s*\(/.test(m.code)) ? campus.objects : [] }), seconds: 28, heap: 220 });
     },
     // 跑建模脚本,拿回一串指令
-    async script(code) { if (!PLAYTEST) throw new Oops(403, '站长关掉了在服务器上跑脚本。把指令直接写进 ops,或者下载模型在自己电脑上改'); return run(LOCK, { input: JSON.stringify({ build: code }), seconds: 15, heap: 220 }); },
+    async script(code) { if (!PLAYTEST) throw new Oops(403, '站长关掉了在服务器上跑脚本。把指令直接写进 ops,或者下载模型在自己电脑上改'); return run(LOCK, { input: JSON.stringify({ build: code }), seconds: 24, heap: 220 }); },
     async check(code, name) {
       if (!PLAYTEST) { try { new vm.Script(`(async()=>{${code}\n})`, { filename: name }); return {}; } catch (e) { return { error: `${e.name}: ${e.message}` }; } }
       return run(LOCK, { input: JSON.stringify({ check: code, name }), seconds: 10, heap: 120 });

@@ -34,6 +34,22 @@ export async function fetchBytes(url, { tries = Infinity, onTrouble, stall = 250
     }
   }
 }
+// 分流:大贴图包在别处(EdgeOne)也放了一份,从那边下,把直连的路让给联机。那边慢了、断了、内容不对,立刻改走直连;连着坏两回,歇 20 秒再试它。
+// 包名就是内容的指纹,下完对一遍,对不上当没下过。
+const MIRROR = { base: '', has: new Set(), busy: 0, bad: 0, badAt: -1e9, most: 4, idle: 20, slow: 40e3 }; // 同时最多几个 / 看了几次(每次 0.25 秒)都没动静就换 / 低于每秒多少字节就换
+export function mirror(m) { const ok = m && /^(https:\/\/[\w.-]+|http:\/\/localhost:\d+)$/.test(m.base) && crypto?.subtle; MIRROR.base = ok ? m.base : ''; MIRROR.has = new Set(ok ? m.n : []); }
+export const mirrored = { ok: 0, bad: 0, bytes: 0 };
+async function aside(p, tell) {
+  const M = MIRROR; if (!M.base || !p.n || !M.has.has(p.n) || (M.bad >= 2 && performance.now() - M.badAt < 20000) || M.busy >= M.most) return null;
+  M.busy++; const ctl = new AbortController(), t0 = performance.now(); let n = 0, still = 0, looks = 0; const watch = setInterval(() => { looks++; if (++still > M.idle || (looks > 20 && n / looks * 4 < M.slow)) ctl.abort(); }, 250); // 数次数不看钟:刚进校园时画面会卡几秒,那不是网断了
+  try {
+    const res = await fetch(`${M.base}/f/${p.n}`, { signal: ctl.signal, credentials: 'omit', mode: 'cors', referrerPolicy: 'no-referrer' }); if (!res.ok) throw new Error(String(res.status));
+    const out = new Uint8Array(p.size), r = res.body.getReader(); for (;;) { const { done, value } = await r.read(); if (done) break; if (n + value.length > p.size) throw new Error('长度不对'); out.set(value, n); n += value.length; still = 0; tell(n); }
+    if (n !== p.size) throw new Error('没下全');
+    const sum = [...new Uint8Array(await crypto.subtle.digest('SHA-256', out))].map((x) => x.toString(16).padStart(2, '0')).join(''); if (!sum.startsWith(p.n.slice(0, 20))) throw new Error('内容不对');
+    M.bad = 0; mirrored.ok++; mirrored.bytes += n; return out;
+  } catch (e) { ctl.abort(); if (t0 > M.badAt) { M.bad = performance.now() - M.badAt > 60000 ? 1 : M.bad + 1; M.badAt = performance.now(); } mirrored.bad++; /* 同时在下的几个一起断,只算一回 */ tell(0); console.info('分流那边没下成,改走直连', p.n, e.message); return null; } finally { clearInterval(watch); M.busy--; }
+}
 async function pool(list, n, fn) { let i = 0, stop = null; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length && !stop) { const x = list[i++]; try { await fn(x); } catch (e) { stop ??= e; } } })); if (stop) throw stop; }
 
 const got = new Map(), busy = new Map(), done = new Map(); // 网址 -> 下好的 / 正在下的 / 已经下了多少
@@ -41,15 +57,21 @@ let trouble = 0; const watchers = new Set();
 const url = (p) => p.url || `/f/${p.n}`;
 function pull(p, o = {}) {
   const u = url(p); if (got.has(u)) return Promise.resolve(got.get(u));
-  if (!busy.has(u)) busy.set(u, fetchBytes(u, { raw: p.raw, accept: p.accept, tries: 9, ...o, tell: (n) => { if (n) trouble = 0; done.set(u, Math.min(p.size, p.raw ? n / p.raw * p.size : n)); for (const f of watchers) f(); }, onTrouble: (n) => { trouble = n; for (const f of watchers) f(); } }).then((b) => { got.set(u, b); done.set(u, p.size); return b; }).finally(() => busy.delete(u)));
+  if (!busy.has(u)) busy.set(u, (async () => (!o.fresh && await aside(p, (n) => { if (n) trouble = 0; done.set(u, Math.min(p.size, n)); for (const f of watchers) f(); })) || fetchBytes(u, { raw: p.raw, accept: p.accept, tries: 9, ...o, tell: (n) => { if (n) trouble = 0; done.set(u, Math.min(p.size, p.raw ? n / p.raw * p.size : n)); for (const f of watchers) f(); }, onTrouble: (n) => { trouble = n; for (const f of watchers) f(); } }))().then((b) => { got.set(u, b); done.set(u, p.size); return b; }).finally(() => busy.delete(u)));
   return busy.get(u);
 }
+export async function fetchPack(p) { const b = await pull(p); got.delete(url(p)); return b; } // 单独下一包,不留着
 const J = (b) => JSON.parse(new TextDecoder().decode(b));
 
-let asked = null; // 上一次问到的场景清单
-async function info(q) {
-  if (asked?.q === q && Date.now() - asked.at < 90e3) return asked.data;
-  const data = J(await fetchBytes(`/api/scene?flow=${q}`, { tries: 5 })); asked = { q, at: Date.now(), data }; return data;
+let asking = null, asked = null; // 上一次问到的场景清单
+function info(q) { // 登录页在问、点进去又问:合成一次
+  if (asked?.q === q && Date.now() - asked.at < 90e3) return Promise.resolve(asked.data);
+  if (asking?.q !== q) { const p = ask(q).finally(() => { if (asking?.p === p) asking = null; }); asking = { q, p }; }
+  return asking.p;
+}
+async function ask(q) {
+  const e = globalThis.wh6scene; globalThis.wh6scene = null; // 首页一打开就问过了,直接用
+  const data = (e?.q === q && Date.now() - e.at < 60e3 && await Promise.race([e.p, new Promise((ok) => setTimeout(ok, 8000, null))])) || J(await fetchBytes(`/api/scene?flow=${q}`, { tries: 5 })); asked = { q, at: Date.now(), data }; mirror(data.flow?.mirror); return data;
 }
 function first(s) { // 进门前要的,按先后
   const A = s.assets, F = s.flow, small = (a, kind) => ({ url: a.url, size: a.size, ...(kind && { accept: kind }) });
@@ -58,14 +80,14 @@ function first(s) { // 进门前要的,按先后
 const flat = (o) => Object.values(o).flat();
 
 // 还在登录页、菜单的时候就先下起来
-export async function prefetch(q) { const s = await info(q); if (s.flow) await pool(flat(first(s)), 4, (p) => pull(p)); }
+export async function prefetch(q) { const s = await info(q); if (s.flow) await pool(flat(first(s)), 16, (p) => pull(p)); } // 都是小包,一起要;几个几个地要,时间全花在路上
 
 export async function openFlow(q, tell) {
   const s = await info(q); if (!s.flow) return { info: s, flow: null };
   const F = s.flow, need = first(s), all = flat(need), sum = all.reduce((n, p) => n + p.size, 0);
   const show = () => { const n = all.reduce((k, p) => k + (done.get(url(p)) || 0), 0); tell(n / sum, trouble > 1 ? `网不太稳,正在接着下 ${(n / 1e6).toFixed(1)}/${(sum / 1e6).toFixed(1)} MB` : `${(n / 1e6).toFixed(1)}/${(sum / 1e6).toFixed(1)} MB`); };
   watchers.add(show); show();
-  try { await pool(all, 5, (p) => pull(p)); } finally { watchers.delete(show); }
+  try { await pool(all, 16, (p) => pull(p)); } finally { watchers.delete(show); }
   await MeshoptDecoder.ready;
 
   // ---------------------------------------------------------------- 形状:先占好位置,数据到了原地填进去
@@ -101,7 +123,8 @@ export async function openFlow(q, tell) {
       for (const [i, p] of Object.entries(gltf.parser.sourceCache)) { const x = await p; if (x && texs.has(x.source)) byImage.set(Number(i), { source: x.source, texs: texs.get(x.source) }); }
     },
     // 进了门以后开始补。on: { shape 形状补了一批, sky 大天空到了, ao 大阴影图到了 }
-    start(on) { hooks = on; pool(rest, 3, async (p) => {
+    start(on) { hooks = on; pool(rest, MIRROR.has.size ? MIRROR.most + 2 : 3, // 直连的始终只有两三个,给联机留着路
+       async (p) => {
       while (ready.length > 6) await new Promise((r) => setTimeout(r, 120)); // 补得比画得快就等等,别占着内存
       try { await pull(p, { tries: Infinity }); ready.push(p); } catch (e) { giveUp(p, e); }
     }).catch(() => {}); },

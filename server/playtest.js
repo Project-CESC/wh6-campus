@@ -20,11 +20,11 @@ if (input.check !== undefined) { // 只查语法:包在一个不会被调用的�
 }
 
 if (input.build !== undefined) { // 建模脚本:只负责算出一串建模指令,真正动模型的是 sculpt.js
-  const rt = Q.newRuntime(), end = Date.now() + 5000; rt.setMemoryLimit(96e6); rt.setInterruptHandler(() => Date.now() > end); const c = rt.newContext();
+  const rt = Q.newRuntime(), end = Date.now() + 15000; rt.setMemoryLimit(96e6); rt.setInterruptHandler(() => Date.now() > end); const c = rt.newContext();
   const PRE = 'const __o=[],__l=[];const b=new Proxy({},{get:(_,op)=>(o={})=>{if(__o.length>=6000)throw new Error("一次最多 6000 条指令");__o.push({...o,op:String(op)});}});const log=(...a)=>{if(__l.length<40)__l.push(a.map(x=>typeof x==="string"?x:JSON.stringify(x)).join(" ").slice(0,300));};const console={log,warn:log,error:log};';
   const r = c.evalCode(`${PRE}(()=>{${input.build}\n})();JSON.stringify({ops:__o,log:__l})`, 'build.js');
-  if (r.error) { const e = c.dump(r.error); out({ ok: false, why: /interrupted/.test(e?.message) ? '脚本算了 5 秒还没完,停了。是不是死循环' : `脚本出错:${e?.name || ''} ${e?.message || e} ${(e?.stack || '').trim().split('\n')[0]}`.trim() }); }
-  const s = c.getString(r.value); if (s.length > 6e6) out({ ok: false, why: '脚本生成的内容太多了,分几批来' }); out({ ok: true, ...JSON.parse(s) });
+  if (r.error) { const e = c.dump(r.error); out({ ok: false, why: /interrupted/.test(e?.message) ? '脚本算了 15 秒还没完,停了。是不是死循环' : `脚本出错:${e?.name || ''} ${e?.message || e} ${(e?.stack || '').trim().split('\n')[0]}`.trim() }); }
+  const s = c.getString(r.value); if (s.length > 10e6) out({ ok: false, why: '脚本生成的内容太多了,分几批来' }); out({ ok: true, ...JSON.parse(s) });
 }
 
 const nav = createNav(input.world); for (const g of input.grids || []) nav.setGrid(g.key, openGrid(zlib.gunzipSync(Buffer.from(g.gz, 'base64')), g));

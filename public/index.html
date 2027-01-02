@@ -11,27 +11,49 @@
 <script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/jsm/"}}</script>
 <link rel="modulepreload" href="/title.js">
 <link rel="modulepreload" href="/workshop.js">
+<!--EARLY-->
 </head>
 <body data-title="{{TITLE}}">
 <template id="beian"><!--BEIAN--></template>
 <div id="hud">
-<div id="info" class="hud" hidden></div>
-<div id="where" class="hud" hidden></div>
-<div id="tools" class="hud" hidden>
-  <select id="places"><option value="">去哪儿</option></select>
-  <button id="btnMerge" hidden>合并</button>
-  <button id="btnPlay">玩法</button>
-  <button id="btnStudio">批注/改</button>
-  <button id="btnView">视角</button>
-  <button id="btnChat">聊天</button>
-  <button id="btnQ">画质</button>
-  <button id="btnHome">菜单</button>
+<div id="nav" class="hud" hidden>
+  <button id="btnMap" type="button" aria-label="打开地图"><canvas id="mini" width="336" height="336"></canvas></button>
+  <div id="near"><b id="area">校园</b><span id="net"><i></i><em>1 人</em></span><span id="more" hidden></span><span id="fps" hidden></span></div>
 </div>
+<div id="where" class="hud" hidden></div>
+<div id="place" class="hud" hidden></div>
+<div id="bar" class="hud" hidden>
+  <button id="barPlay" class="i-play" type="button" aria-label="玩法" title="玩法(N)"></button>
+  <button id="barChat" class="i-chat" type="button" aria-label="聊天" title="聊天(回车)"></button>
+  <button id="btnMenu" class="i-menu" type="button" aria-label="菜单" aria-expanded="false" title="菜单(Esc)"><u id="due" hidden></u></button>
+</div>
+<div id="keys" class="hud" hidden></div>
+<div id="pads" class="hud"></div>
+<section id="menu" hidden aria-label="菜单">
+  <nav id="tools" hidden>
+    <h2>{{TITLE}}</h2>
+    <button id="btnBack" class="i-go" type="button">继续逛</button>
+    <button id="btnBig" class="i-map" type="button">地图</button>
+    <button id="btnPlay" class="i-play" type="button">玩法</button>
+    <button id="btnLook" class="i-look" type="button" aria-expanded="false">形象</button>
+    <button id="btnChat" class="i-chat" type="button">聊天</button>
+    <button id="btnStudio" class="i-pen" type="button">批注/改</button>
+    <button id="btnMerge" class="i-merge" type="button" hidden>合并</button>
+    <button id="btnHome" class="i-home" type="button">回到标题</button>
+  </nav>
+  <div id="side">
+    <section><h3>同学<span id="count"></span></h3><ul id="mates"></ul></section>
+    <section><h3>设置</h3><div class="set"><button id="btnView" type="button">视角</button><button id="btnSound" type="button">声音</button><button id="btnQ" type="button">画质</button></div><label>镜头灵敏度<input id="feel" type="range" min="0.3" max="2.5" step="0.1"></label><label>显示帧率<input id="stats" type="checkbox"></label></section>
+    <section id="how"><h3>操作</h3><dl><dt>W A S D</dt><dd>走</dd><dt>Shift</dt><dd>跑</dd><dt>鼠标</dt><dd>转镜头</dd><dt>滚轮</dt><dd>拉远拉近</dd><dt>V</dt><dd>换视角</dd><dt>M</dt><dd>地图</dd><dt>N</dt><dd>玩法和批注</dd><dt>回车</dt><dd>聊天</dd><dt>E</dt><dd>进玩法</dd></dl><dl class="hand"><dt>左半边</dt><dd>摇杆,推到外圈是跑</dd><dt>右半边</dt><dd>拖动转镜头,两指拉远近</dd><dt>小地图</dt><dd>点开选地方</dd></dl></section>
+    <p id="info"></p>
+  </div>
+</section>
+<section id="atlas" hidden aria-label="校园地图"></section>
 <div id="banner" class="hud" hidden></div>
 <button id="gate" class="hud" type="button" hidden></button>
 <div id="log" class="hud"></div>
 <form id="chat" class="hud"><input maxlength="80" placeholder="说点什么,回车发送" autocomplete="off"></form>
-<div id="stick"><b></b></div>
+<div id="stick"><s></s><b></b></div>
 </div>
 <aside id="studio" hidden></aside>
 <div id="zoom" hidden><img alt="大图"></div>
